@@ -46,11 +46,11 @@ export function extractLinks(
 /** Parse independently of vault names so renames need only resolve references again. */
 export function extractPageReferences(source: string, format: BodyFormat = "markdown", syntax?: SyntaxConfig): InternalReference[] {
   syntax ??= defaultSyntax(format);
+  return documentPageReferences(parseNative(source, syntax));
+}
+export function documentPageReferences(doc: PMNode): InternalReference[] {
   const result: InternalReference[] = [];
-  (syntax
-    ? parseNative(source, syntax)
-    : parseNotionMarkdown(source)
-  ).descendants((node) => {
+  doc.descendants((node) => {
     const references = [nodeReference(node), ...node.marks.map(markReference)];
     for (const reference of references) {
       if (!reference || reference.addressing === "url" || reference.addressing === "current") continue;

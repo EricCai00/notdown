@@ -18,6 +18,10 @@ export function notionId(value: unknown): string | undefined {
   return `${id.slice(0, 8)}-${id.slice(8, 12)}-${id.slice(12, 16)}-${id.slice(16, 20)}-${id.slice(20)}`;
 }
 export const externalKey = (identity: ExternalIdentity) => `${identity.provider}:${identity.kind}:${identity.id}`;
+/** Origin, not dialect or title, makes ordinary Notion links local references. */
+export function hasNotionImport(page?: { notionImport?: Record<string, unknown> }): boolean {
+  return !!(notionId(page?.notionImport?.pageId) || notionId(page?.notionImport?.sourceDatabaseId));
+}
 /** Strict host/path recognition; query/view IDs and lookalike hosts are not identities. */
 export function externalIdentity(value: unknown, kind?: ExternalKind): ExternalIdentity | undefined {
   if (typeof value !== "string") return;

@@ -58,11 +58,13 @@ test("the selected insertion type wins over the resource extension and survives 
 test("separate insertion entries respect dialect boundaries and portable fallback", () => {
   for (const variant of ["notdown", "notion-markdown"] as const) {
     const items = insertMenuItems({ ...config, variant });
-    for (const id of ["image", "audio", "video", "pdf", "file"]) assert.equal(items.filter(item => item[0] === id).length, 1);
+    for (const id of ["image", "audio", "video", "pdf", "handwriting", "file"]) assert.equal(items.filter(item => item[0] === id).length, 1);
     assert.equal(items.find(item => item[0] === "file")![2], "File");
   }
   const commonmark = { ...config, variant: "commonmark" as const };
   const ids = insertMenuItems(commonmark).map(item => item[0]);
+  assert.ok(!ids.includes("handwriting"));
+  assert.equal(mediaInsertMarkdown("handwriting", "Ink.note", "assets/a.note", commonmark).trim(), "[Ink.note](assets/a.note)");
   assert.ok(ids.includes("image") && ids.includes("file"));
   for (const kind of ["audio", "video", "pdf"] as const) {
     assert.ok(!ids.includes(kind));
@@ -74,6 +76,24 @@ test("separate insertion entries respect dialect boundaries and portable fallbac
   const doc = parseNative(image, config);
   assert.equal(doc.firstChild!.type.name, "block.image_block");
   assert.equal(serializeNative(doc, config), image);
+});
+
+test("local note references round-trip as Handwriting across both file tag encodings", () => {
+  for (const notionVersion of ["v1", "v2"] as const) {
+    const syntax = { ...config, notionVersion };
+    const key = notionVersion === "v2" ? "source" : "src";
+    const source = `<file ${key}="assets/a.NOTE" future="keep">Lecture</file>`;
+    const doc = parseNative(source, syntax);
+    assert.equal(doc.firstChild!.type.name, "block.handwriting");
+    assert.equal(serializeNative(doc, syntax), source);
+    const state = EditorState.create({ doc });
+    const edit = blockPropertiesTransaction(state, 0, doc.firstChild!, { caption: "Renamed" })!;
+    const saved = serializeNative(state.apply(edit).doc, syntax);
+    assert.match(saved, /future="keep"/);
+    assert.equal(parseNative(saved, syntax).firstChild!.type.name, "block.handwriting");
+    const swap = blockPropertiesTransaction(state, 0, doc.firstChild!, { src: "https://example.com/a.note" })!;
+    assert.equal(state.apply(swap).doc.firstChild!.type.name, "block.file");
+  }
 });
 
 test("media edits retain unknown attributes and fenced examples verbatim", () => {

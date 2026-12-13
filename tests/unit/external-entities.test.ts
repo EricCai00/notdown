@@ -46,11 +46,52 @@ test("late page and user imports resolve existing references without changing no
   library = await vault.externalEntities.list();
   assert.equal(library.entities.find(entity => entity.key === key("page", b))?.localId, target.pages[0].id);
   assert.equal(library.entities.find(entity => entity.key === key("user", u))?.localId, contact.id);
-  assert.deepEqual(library.entities.find(entity => entity.key === key("page", b))?.references.map(ref => ref.location).sort(), ["Body", "Properties"]);
+  assert.deepEqual(library.entities.find(entity => entity.key === key("page", b))?.references.map(ref => ref.location).sort(), ["Body", "Body", "Properties"]);
   assert.equal((await vault.get(before.id)).revision, before.revision);
   assert.deepEqual(await fs.readFile(path.join(root, "pages", `${before.id}.md`)), source);
   const stored = JSON.parse(await fs.readFile(path.join(root, "metadata.json"), "utf8"));
   assert.ok(stored.externalEntities[key("page", b)].importIds.includes(initial.id));
+});
+
+for (const variant of ["notdown", "notion-markdown"] as const) test(`${variant} imported Markdown links match existing origins and resolve late without rewriting old notes`, async t => {
+  const { root, vault } = await fixture(t);
+  const earlier = plan("earlier-target", b.replaceAll("-", "").toUpperCase());
+  await vault.importBatch(earlier);
+  const missing = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+  const priorUrl = `https://app.notion.com/p/Title-${b.replaceAll("-", "")}?pvs=25`;
+  const lateUrl = `/p/${missing.replaceAll("-", "")}?pvs=25`;
+  const source = `## [Earlier **target**](${priorUrl})\n\n- [Late **target**](${lateUrl})\n\n[Late again](${lateUrl})\n\n[Location](${priorUrl}#${missing})\n\n[Website](https://example.test/${u})\n\n\`[Code](${lateUrl})\`\n\n\`\`\`md\n[Code](${lateUrl})\n\`\`\`\n\n<future>[Opaque](${lateUrl})</future>\n`;
+  const imported = plan(`old-links-${variant}`, a, source);
+  imported.pages[0].metadata.syntax = { ...syntax, variant };
+  await vault.importBatch(imported);
+  const note = await vault.get(imported.pages[0].id);
+  assert.equal(note.notionImport?.pageId, a);
+  assert.equal((await vault.list()).find(page => page.id === note.id)?.notionImport?.pageId, a);
+  const bytes = await fs.readFile(path.join(root, "pages", `${note.id}.md`));
+  let library = await vault.externalEntities.list();
+  assert.equal(library.entities.find(entity => entity.key === key("page", b))?.localId, earlier.pages[0].id);
+  const unresolved = library.entities.find(entity => entity.key === key("page", missing))!;
+  assert.equal(unresolved.status, "unresolved");
+  assert.deepEqual(unresolved.references.map(ref => ref.occurrence), [0, 1]);
+  assert.equal(unresolved.label, "Late target");
+  assert.equal(library.entities.find(entity => entity.kind === "block")?.status, "unresolved");
+  assert.equal(library.entities.some(entity => entity.id === u), false);
+  const late = plan("late-target", missing);
+  await vault.importBatch(late);
+  // A fresh vault instance resolves an old import from persisted origins alone.
+  const reopened = createVault(root); t.after(() => reopened.closeHistory());
+  library = await reopened.externalEntities.list();
+  assert.equal(library.entities.find(entity => entity.key === key("page", missing))?.localId, late.pages[0].id);
+  assert.equal((await reopened.get(note.id)).revision, note.revision);
+  assert.deepEqual(await fs.readFile(path.join(root, "pages", `${note.id}.md`)), bytes);
+  assert.ok(JSON.parse(await fs.readFile(path.join(root, "metadata.json"), "utf8")).externalEntities[key("page", missing)].importIds.includes(imported.id));
+});
+
+test("ordinary Notion URLs only enter reference resolution in pages with an imported origin", () => {
+  const body = `[Ordinary](https://www.notion.so/${b})\n`;
+  const page = { id: a, body, syntax, properties: {} } as any;
+  assert.deepEqual(pageExternalReferences(page).observations, []);
+  assert.equal(pageExternalReferences({ ...page, notionImport: { sourceDatabaseId: a, resourceType: "wiki-home" } }).observations[0].id, b);
 });
 
 test("duplicate copies require a choice; bindings survive imports and stale saves preserve both proposals", async t => {

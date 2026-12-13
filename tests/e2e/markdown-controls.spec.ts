@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { readFile } from "node:fs/promises";
 
 test.use({ storageState: { cookies: [], origins: [] } });
 
@@ -86,6 +87,71 @@ test("Markdown controls default to hidden and toggle independently without chang
   await expect(controls(page).locator(".editing-modes")).toBeVisible();
   await expect(controls(page).locator(".dialect-label")).toBeHidden();
   await expect(controls(page).locator(".syntax-options")).toBeHidden();
+});
+
+test("Page options changes the current dialect and image layout with the toolbar hidden", async ({ page, request }) => {
+  const png = await readFile(new URL("../../docs/fixtures/typora-comparison-image.png", import.meta.url));
+  const asset = await (await request.post("/api/assets", { data: { name: "image.png", contentType: "image/png", data: png.toString("base64") } })).json();
+  const note = await (await request.post("/api/pages", { data: {
+    title: "Image width", body: `![](${asset.path})\n\nTail`, bodyFormat: "notion-markdown",
+  } })).json();
+  await page.goto(`/#page/${note.id}`);
+  const menu = page.getByLabel("Page options", { exact: true });
+  async function openSetting(name: string) {
+    await menu.click();
+    await page.getByRole("menuitem", { name, exact: true }).click();
+    return page.getByRole("dialog", { name, exact: true });
+  }
+  const block = page.locator(".pm-image-block-view");
+  const handle = block.getByRole("button", { name: "Resize image from right" });
+  await expect(block).toHaveAttribute("data-image-state", "loaded");
+  await expect(handle).toBeHidden();
+  await page.locator(".pm-document").getByText("Tail", { exact: true }).click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" draft");
+  let dialog = await openSetting("Markdown dialect");
+  const dialect = dialog.getByRole("combobox", { name: "Markdown dialect" });
+  await expect(dialect).toHaveValue("notion-markdown");
+  await dialect.selectOption("notdown");
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeFocused();
+  await block.hover();
+  await expect(handle).toBeVisible();
+
+  dialog = await openSetting("Markdown extensions");
+  await dialog.getByRole("searchbox").fill("link_attributes");
+  const layout = dialog.locator('[data-extension="link_attributes"]');
+  await expect(layout).toBeChecked();
+  await layout.uncheck();
+  await expect(handle).toBeHidden();
+  await layout.check();
+  await dialog.getByRole("button", { name: "Close", exact: true }).click();
+  await block.hover();
+  await expect(handle).toBeVisible();
+  await handle.focus();
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("Control+s");
+  await expect.poll(async () => (await (await request.get(`/api/pages/${note.id}`)).json()).body).toContain('width="');
+  const saved = await (await request.get(`/api/pages/${note.id}`)).json();
+  expect(saved.body).toContain(asset.path);
+  expect(saved.body).toContain("Tail draft");
+  expect(saved.syntax).toMatchObject({ variant: "notdown", extensions: { link_attributes: true } });
+  await page.reload();
+  await expect(controls(page).locator(".editing-toolbar")).toBeHidden();
+  await expect(controls(page)).toHaveAttribute("data-variant", "notdown");
+  await block.hover();
+  await expect(handle).toBeVisible();
+  await page.locator('#sidebar .section-label [data-action="new"]').click();
+  await expect(controls(page)).toHaveAttribute("data-variant", "notdown");
+  await expect(page.locator("#page-title")).toHaveValue("New page");
+  const newId = page.url().split("#page/")[1];
+  expect((await (await request.get(`/api/pages/${newId}`)).json()).syntax).toEqual({ version: 1, variant: "notdown", extensions: {} });
+  await menu.click();
+  await page.getByRole("menuitemradio", { name: "Outline", exact: true }).click();
+  dialog = await openSetting("Markdown dialect");
+  await expect(dialog.getByRole("combobox")).toHaveValue("notdown");
+  await page.keyboard.press("Escape");
+  await expect(page.locator('#page-options [data-view="outline"]')).toHaveAttribute("aria-checked", "true");
 });
 
 test("Page options keeps its ellipsis and working menu after every view-switch entry", async ({ page, request }) => {

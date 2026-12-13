@@ -4,6 +4,8 @@
 
 **English** · [简体中文](FORMAT.zh-CN.md)
 
+For new and edited content in the Notdown dialect, see the [Markdown writing preferences](reference/NOTDOWN-SUPERSET.md#writing-new-content). These preferences apply to ordinary pages and Notion imports.
+
 2026-10-27 official carrier convergence: Notdown newly created and edited Web embed/ bookmarks use official source and title text; Tabs titles are written as text, and event page tags are not written; meeting titles, notes, and transcriptions use official partitions, and audio/language are unified into existing meeting-config; effective old column widths are unified into ratio percentages, and dates and times that can be verified without loss are unified into official columns. Collapsed open is no longer written as text state. The unknown original text remains recoverable; this time the user explicitly authorized the migration of Default and Notion test, and other libraries will not be automatically migrated. For reserved items and reasons that cannot be expressed in official form, see [ Custom Extension Description ](reference/NOTDOWN-EXTENSIONS.md). This revision covers the conflicting historical writing below.
 
 <a id="notion-markdown-版本"></a>

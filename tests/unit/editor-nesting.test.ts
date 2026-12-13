@@ -14,6 +14,7 @@ import {
   indentEditorBlock,
   outdentEditorBlock,
   backspaceEditorBlock,
+  deleteEditorBlockForward,
   exitEmptyList,
   blockAtPos,
   moveEditorBlock,
@@ -127,6 +128,22 @@ test("ending list then Backspace returns directly to the previous item, with no 
   }
 });
 
+test("Backspace rejoins a split numbered sublist and returns to the same level", () => {
+  const source = "- Parent\n\n  3. First\n     - Child\n  4. \n  5. Last";
+  let state = select(stateFor(source), "");
+  state = run(state, backspaceEditorBlock);
+  state = run(state, backspaceEditorBlock);
+  const parent = state.doc.firstChild?.firstChild;
+  assert.equal(parent?.childCount, 2);
+  assert.equal(parent?.lastChild?.attrs.order, 3);
+  assert.equal(parent?.lastChild?.childCount, 2);
+  assert.equal(parent?.lastChild?.firstChild?.textContent, "FirstChild");
+  assert.equal(parent?.lastChild?.lastChild?.textContent, "Last");
+  assert.equal(state.selection.$from.parent.textContent, "First");
+  assert.equal(state.selection.$from.parentOffset, 5);
+  roundtrip(state);
+});
+
 test("plain text after list joins its last row in one Backspace; nested text outdents first", () => {
   let state = run(
     select(stateFor("- List\n\nText"), "Text"),
@@ -138,6 +155,30 @@ test("plain text after list joins its last row in one Backspace; nested text out
   state = run(select(state, "Child"), backspaceEditorBlock);
   assert.equal(state.doc.childCount, 2);
   assert.equal(state.doc.textContent, "ParentChild");
+});
+
+test("forward joins preserve inline marks, surviving row type, descendants and caret", () => {
+  for (const source of [
+    "- [x] Ab\n  - **Cd**\n    - Grandchild\n  - Following",
+    "- [x] Ab\n- **Cd**\n  - Grandchild\n- Following",
+    "- Parent\n  - [x] Ab\n- **Cd**\n  - Grandchild\n- Following",
+    "- [x] Ab\n\n**Cd**\n\n- Following",
+  ]) {
+    const before = select(stateFor(source), "Ab", 2);
+    const merged = run(before, deleteEditorBlockForward);
+    const item = blockAtPos(merged.doc, merged.selection.from)!;
+    assert.equal(editorKind(item.node), "task_list_item");
+    assert.equal(item.node.attrs.checked, true);
+    assert.equal(merged.selection.$from.parent.textContent, "AbCd");
+    assert.equal(merged.selection.$from.parentOffset, 2);
+    assert.equal(merged.selection.$from.parent.lastChild?.marks[0].type.name, "strong");
+    assert.equal(merged.doc.textContent, before.doc.textContent);
+    merged.doc.descendants(node => { if (node.isTextblock) assert.ok(node.content.size, "unexpected empty row"); });
+    assert.ok(run(merged, undo).doc.eq(before.doc));
+  }
+  const adjacentCode = select(stateFor("Text\n\n```js\ncode\n```\n\nAfter"), "Text", 4);
+  assert.equal(deleteEditorBlockForward(adjacentCode), false);
+  assert.equal(deleteEditorBlockForward(select(stateFor("- Ab\n- Cd"), "Ab", 1)), false);
 });
 
 test("nest syntax preserves fences, links, source bytes, list children and malformed input", () => {

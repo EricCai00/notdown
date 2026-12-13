@@ -7,6 +7,8 @@ type FileInfo = { name?: string; kind: "file" | "directory" | "symlink" };
 interface NativeStorage {
   stat(options: { path: string }): Promise<FileInfo>;
   read(options: { path: string }): Promise<{ data: string }>;
+  readTexts(options: { paths: string[]; known: string[] }): Promise<{ entries: { hash: string; text?: string; data?: string }[] }>;
+  hashFiles(options: { paths: string[] }): Promise<{ entries: { hash: string; size: number }[] }>;
   list(options: { path: string }): Promise<{ entries: FileInfo[] }>;
   mkdir(options: { path: string; recursive: boolean }): Promise<void>;
   write(options: { path: string; data: string; exclusive: boolean }): Promise<void>;
@@ -29,15 +31,50 @@ const info = (entry: FileInfo): VaultFileInfo => ({
   isFile: () => entry.kind === "file", isDirectory: () => entry.kind === "directory", isSymbolicLink: () => entry.kind === "symlink",
 });
 export function createNativePlatform(): VaultPlatform {
+  // A hit is confirmed from the current bytes on the native side, including after a same-size edit.
+  const texts = new Map<string, { hash: string; text: string }>();
+  let cachedChars = 0;
+  async function readTexts(files: string[]) {
+    const result: string[] = [];
+    while (result.length < files.length) {
+      const paths = files.slice(result.length, result.length + 64), known = paths.map(file => texts.get(file));
+      const { entries } = await NativeVault.readTexts({ paths, known: known.map(entry => entry?.hash ?? "") });
+      if (!entries.length || entries.length > paths.length) throw new Error("Incomplete native text batch");
+      for (const [i, entry] of entries.entries()) {
+        const text = entry.data !== undefined ? Buffer.from(entry.data, "base64").toString("utf8")
+          : entry.text ?? (known[i]?.hash === entry.hash ? known[i]?.text : undefined);
+        if (text === undefined) throw new Error("Missing native file content");
+        result.push(text);
+        const file = paths[i];
+        if (!/\/(?:pages\/[^/]+\.md|databases\/[^/]+\.json|metadata\.json|\.notdown\/sync\/state\.json)$/i.test(file)) continue;
+        cachedChars -= texts.get(file)?.text.length ?? 0;
+        texts.delete(file); texts.set(file, { hash: entry.hash, text }); cachedChars += text.length;
+        while (cachedChars > 16 * 1024 * 1024 || texts.size > 2048) {
+          const oldest = texts.keys().next().value!;
+          cachedChars -= texts.get(oldest)!.text.length; texts.delete(oldest);
+        }
+      }
+    }
+    return result;
+  }
   async function readFile(file: string): Promise<Buffer>;
   async function readFile(file: string, encoding: "utf8"): Promise<string>;
   async function readFile(file: string, encoding?: "utf8"): Promise<Buffer | string> {
-    const bytes = Buffer.from((await NativeVault.read({ path: file })).data, "base64");
-    return encoding ? bytes.toString(encoding) : bytes;
+    if (encoding) return (await readTexts([file]))[0];
+    return Buffer.from((await NativeVault.read({ path: file })).data, "base64");
   }
   const fs: VaultFileSystem = {
     lstat: async file => info(await NativeVault.stat({ path: file })),
-    readFile,
+    readFile, readTexts,
+    async hashFiles(files) {
+      const result: { hash: string; size: number }[] = [];
+      for (let offset = 0; offset < files.length; offset += 64) {
+        const paths = files.slice(offset, offset + 64), { entries } = await NativeVault.hashFiles({ paths });
+        if (entries.length !== paths.length) throw new Error("Incomplete native digest batch");
+        result.push(...entries);
+      }
+      return result;
+    },
     readdir: async directory => (await NativeVault.list({ path: directory })).entries.map(entry => ({ name: entry.name!, ...info(entry) })),
     mkdir: (directory, options) => NativeVault.mkdir({ path: directory, recursive: options?.recursive ?? false }),
     writeFile: (file, data, options) => NativeVault.write({ path: file, data: Buffer.from(data).toString("base64"), exclusive: options?.flag === "wx" }),

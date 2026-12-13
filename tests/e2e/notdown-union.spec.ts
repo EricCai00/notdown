@@ -1,5 +1,61 @@
 import { test, expect } from "@playwright/test";
 
+for (const notionVersion of [undefined, "v2"] as const) {
+  test(`Notdown ${notionVersion ?? "default"} saves a newly indented task as Markdown and restores the hierarchy`, async ({ page, request }) => {
+    const note = await (await request.post("/api/pages", { data: {
+      title: "Nested task writing", body: "- [ ] Parent\n- [x] Child",
+      ...(notionVersion && { syntax: { version: 1, variant: "notdown", extensions: {}, notionVersion } }),
+    } })).json();
+    await page.goto(`/#page/${note.id}`);
+    const editor = page.locator(".pm-document");
+    await editor.locator("p").filter({ hasText: /^Child$/ }).click();
+    await page.keyboard.press("End");
+    await page.keyboard.press("Tab");
+    await page.keyboard.type(" edited");
+    await page.keyboard.press("Control+s");
+    await expect.poll(async () => (await (await request.get(`/api/pages/${note.id}`)).json()).body)
+      .toBe("- [ ] Parent\n  - [x] Child edited");
+    await page.reload();
+    const child = editor.locator("li li");
+    await expect(child.locator("p")).toHaveText("Child edited");
+    await expect(child.locator("input[type=checkbox]")).toBeChecked();
+  });
+}
+
+test("a new default Notdown page can edit an explicitly tagged task and retain its color", async ({ page, request }) => {
+  const note = await (await request.post("/api/pages", { data: {
+    title: "Tagged task compatibility", body: '<todo checked="false" color="red">Task</todo>',
+  } })).json();
+  await page.goto(`/#page/${note.id}`);
+  const checkbox = page.locator(".pm-document li input[type=checkbox]");
+  await checkbox.check();
+  await page.keyboard.press("Control+s");
+  await expect.poll(async () => (await (await request.get(`/api/pages/${note.id}`)).json()).body)
+    .toBe('<todo checked="true" color="red">Task</todo>');
+  await page.reload();
+  await expect(checkbox).toBeChecked();
+});
+
+test("Notdown v2 inserts an editable page's table of contents as a Markdown directive", async ({ page, request }) => {
+  const note = await (await request.post("/api/pages", { data: {
+    title: "Table of contents writing", body: "## Section\n\nTail",
+    syntax: { version: 1, variant: "notdown", extensions: {}, notionVersion: "v2" },
+  } })).json();
+  await page.goto(`/#page/${note.id}`);
+  const editor = page.locator(".pm-document");
+  await editor.locator("p").filter({ hasText: /^Tail$/ }).click();
+  await page.keyboard.press("End");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("/toc");
+  await page.locator('.inline-slash [data-insert="toc"]').click();
+  await expect(editor.locator(".pm-toc button")).toHaveText("Section");
+  await page.keyboard.press("Control+s");
+  await expect.poll(async () => (await (await request.get(`/api/pages/${note.id}`)).json()).body)
+    .toMatch(/^\[toc\]$/m);
+  await page.reload();
+  await expect(editor.locator(".pm-toc button")).toHaveText("Section");
+});
+
 test("Footnotes use decimal markers, align multiple paragraphs and return to each reference", async ({ page, request }) => {
   const body = 'First[^long].\n\nSecond[^short].\n\nRepeat[^long].\n\n[^short]: Short note.\n\n[^long]: Long note.\n\n    Another paragraph.\n\n    ```js\n    const answer = 42;\n    ```\n\n    Last paragraph.';
   const note = await (await request.post("/api/pages", { data: {

@@ -7,6 +7,15 @@ files:
   - package.json
   - "!node_modules/@capacitor/**"
 asar: true
+asarUnpack:
+  - desktop-dist/reference-worker.cjs
+extraResources:
+  - from: .run/agent-marketplace
+    to: agent-marketplace
+    filter:
+      - "**/*"
+      - "**/.*"
+      - "**/.*/**/*"
 npmRebuild: false
 electronDist: node_modules/electron/dist
 win:

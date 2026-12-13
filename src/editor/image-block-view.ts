@@ -8,7 +8,13 @@ import { mediaFilename } from "../document/media";
 import { imageTransaction, type ImageChange } from "./image-transactions";
 import { domAttributes } from "../markdown-engine/attributes";
 import { showEditorPanel } from "./editor-panel";
+import { collapseTouchToolbar, showTouchBlockMenu } from "./touch-block-toolbar";
 import "./image-block.css";
+
+const imageViews = new WeakMap<HTMLElement, ImageBlockView>();
+export function refreshImageViews(view: EditorView) {
+  view.dom.querySelectorAll<HTMLElement>(".pm-image-block-view").forEach(dom => imageViews.get(dom)?.refresh());
+}
 
 function element<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", text = "") {
   const node = document.createElement(tag); node.className = className; node.textContent = text; return node;
@@ -26,10 +32,13 @@ export class ImageBlockView implements NodeView {
   private image = element("img", "pm-image-content");
   private caption: HTMLElement;
   private toolbar = element("span", "pm-image-toolbar");
+  private touchTrigger?: HTMLButtonElement;
   private status = element("span", "pm-image-status");
   private popup?: HTMLElement;
   private dialog?: HTMLDialogElement;
   private drag?: AbortController;
+  private alignButton: HTMLButtonElement;
+  private captionButton: HTMLButtonElement;
   private cropButton: HTMLButtonElement;
   private resizeControls: HTMLButtonElement[] = [];
   private disposed = false;
@@ -37,25 +46,30 @@ export class ImageBlockView implements NodeView {
   constructor(private node: PMNode, private view: EditorView, private getPos: () => number | undefined,
     private canLayout: () => boolean, private showCaption: () => boolean = () => true) {
     this.dom = element(node.isInline ? "span" : "figure", "pm-image-block-view");
+    imageViews.set(this.dom, this);
     this.dom.contentEditable = "false";
     this.caption = element(node.isInline ? "span" : "figcaption", "pm-image-caption");
     this.image.draggable = false;
-    this.image.onload = () => { this.dom.dataset.imageState = "loaded"; this.status.textContent = ""; this.present(); };
+    this.image.onload = () => { this.dom.dataset.imageState = "loaded"; this.status.textContent = ""; this.refresh(); };
     this.image.onerror = () => { this.dom.dataset.imageState = "unavailable"; this.status.textContent = "Image unavailable"; this.cropButton.disabled = true; };
     this.viewport.append(this.image);
     this.toolbar.setAttribute("role", "toolbar"); this.toolbar.setAttribute("aria-label", "Image controls");
-    const alignment = button("Image alignment", AlignCenter, () => this.alignMenu());
-    alignment.disabled = !view.editable || !canLayout();
-    const caption = button("Edit caption", Captions, () => this.captionDialog()); caption.disabled = !view.editable || !showCaption();
+    this.alignButton = button("Image alignment", AlignCenter, () => this.alignMenu());
+    this.captionButton = button("Edit caption", Captions, () => this.captionDialog());
     this.cropButton = button("Crop image", Crop, () => this.cropDialog());
     const expand = button("Expand image", ZoomIn, () => this.expand());
     const download = element("a"); download.title = "Download image"; download.setAttribute("aria-label", "Download image");
     download.append(createElement(Download, { width: 16, height: 16, "stroke-width": 1.65, "aria-hidden": "true" }));
     download.addEventListener("click", event => event.stopPropagation());
     const more = button("More image actions", Ellipsis, () => this.moreMenu());
-    this.toolbar.append(alignment, caption, this.cropButton, expand, download, more);
+    this.toolbar.append(this.alignButton, this.captionButton, this.cropButton, expand, download, more);
+    this.touchTrigger = collapseTouchToolbar(view, this.toolbar, "Image actions", () => {
+      this.refreshControls();
+      return [expand, download, this.captionButton, this.alignButton, this.cropButton, ...this.moreActions().querySelectorAll("button")];
+    });
     this.toolbar.addEventListener("pointerdown", event => event.preventDefault());
-    this.shell.append(this.viewport, this.toolbar);
+    this.shell.append(this.viewport);
+    if (!this.touchTrigger) this.shell.append(this.toolbar);
     for (const side of ["left", "right"] as const) {
       const handle = element("button", "pm-image-resize pm-image-resize-" + side); handle.type = "button";
       handle.setAttribute("aria-label", `Resize image from ${side}`); handle.title = "Drag to resize; arrow keys adjust width";
@@ -70,12 +84,13 @@ export class ImageBlockView implements NodeView {
     }
     this.status.setAttribute("role", "status");
     this.dom.append(this.shell, this.caption, this.status);
+    if (this.touchTrigger) this.dom.append(this.toolbar);
     document.addEventListener("pointerdown", event => { if (!this.dom.contains(event.target as Node)) this.closeMenu(); }, { signal: this.events.signal });
     this.dom.addEventListener("keydown", event => { if (event.key === "Escape" && this.popup) { event.preventDefault(); this.closeMenu(); this.toolbar.querySelector<HTMLButtonElement>("button:last-child")?.focus(); } });
-    this.present();
+    this.refresh();
   }
   private get model() { return imageModel(this.node)!; }
-  private present() {
+  refresh() {
     const model = this.model, layout = imageLayout(model.attributes, this.canLayout());
     const source = assetDisplayUrl(safeUrl(model.src));
     if (this.image.getAttribute("src") !== source) { this.dom.dataset.imageState = "loading"; this.image.src = source; }
@@ -100,8 +115,14 @@ export class ImageBlockView implements NodeView {
       this.viewport.style.aspectRatio = String(ratio * w / h);
       this.image.style.cssText = `position:absolute;left:${-x / w * 100}%;top:${-y / h * 100}%;width:${100 / w}%;height:${100 / h}%;max-width:none`;
     }
-    this.cropButton.disabled = !this.view.editable || !this.canLayout() || !this.image.naturalWidth;
-    for (const handle of this.resizeControls) handle.hidden = !this.view.editable || !this.canLayout();
+    this.refreshControls();
+  }
+  private refreshControls() {
+    const layout = this.view.editable && this.canLayout();
+    this.alignButton.disabled = !layout;
+    this.captionButton.disabled = !this.view.editable || !this.showCaption();
+    this.cropButton.disabled = !layout || !this.image.naturalWidth;
+    for (const handle of this.resizeControls) handle.hidden = !layout;
   }
   private apply(changes: ImageChange, original = this.node) {
     const pos = this.getPos();
@@ -110,9 +131,14 @@ export class ImageBlockView implements NodeView {
     this.view.dispatch(tr); this.status.textContent = "";
   }
   private closeMenu() { this.popup?.remove(); this.popup = undefined; }
-  private menu() {
-    this.closeMenu(); const menu = this.popup = element("span", "pm-image-menu"); menu.setAttribute("role", "menu");
-    this.shell.append(menu); return menu;
+  private showMenu(menu: HTMLElement, label: string) {
+    this.closeMenu();
+    if (this.touchTrigger) {
+      showTouchBlockMenu(this.view, this.touchTrigger, label, Array.from(menu.querySelectorAll("button")));
+      return;
+    }
+    this.popup = menu;
+    menu.setAttribute("role", "menu"); this.shell.append(menu);
   }
   private action(menu: HTMLElement, label: string, run: () => void, disabled = false) {
     const item = element("button", "", label); item.type = "button"; item.disabled = disabled; item.setAttribute("role", "menuitem");
@@ -120,20 +146,23 @@ export class ImageBlockView implements NodeView {
     menu.append(item); return item;
   }
   private alignMenu() {
-    const menu = this.menu();
+    const menu = element("span", "pm-image-menu");
     for (const [align, icon] of [["left", AlignLeft], ["center", AlignCenter], ["right", AlignRight]] as const) {
       const item = this.action(menu, `Align ${align}`, () => this.apply({ layout: { align } }));
       item.prepend(createElement(icon, { width: 16, height: 16, "aria-hidden": "true" }));
     }
-    menu.querySelector<HTMLButtonElement>("button")?.focus();
+    this.showMenu(menu, "Image alignment");
+    if (!this.touchTrigger) menu.querySelector<HTMLButtonElement>("button")?.focus();
   }
-  private moreMenu() {
-    const menu = this.menu(), editable = this.view.editable;
+  private moreMenu() { this.showMenu(this.moreActions(), "More image actions"); }
+  private moreActions() {
+    const menu = element("span", "pm-image-menu"), editable = this.view.editable;
     this.action(menu, "Replace image…", () => this.textDialog("Replace image", "Image URL", this.model.src, value => ({ src: value })), !editable);
     this.action(menu, "Copy image link", () => { void navigator.clipboard.writeText(new URL(this.model.src, document.baseURI).href).then(() => { this.status.textContent = "Image link copied"; }).catch(() => { this.status.textContent = "Unable to copy image link"; }); });
     this.action(menu, "Original size", () => this.apply({ layout: { width: null } }), !editable || !this.canLayout());
     this.action(menu, "Reset crop", () => this.apply({ layout: { crop: null } }), !editable || !this.canLayout() || !this.model.attributes.crop);
     this.action(menu, "Delete image", () => { const pos = this.getPos(); if (pos !== undefined) this.view.dispatch(this.view.state.tr.delete(pos, pos + this.node.nodeSize)); }, !editable);
+    return menu;
   }
   private captionDialog() { this.textDialog("Image caption", "Caption", this.model.caption, caption => ({ caption })); }
   private textDialog(title: string, label: string, value: string, change: (value: string) => ImageChange) {
@@ -159,7 +188,7 @@ export class ImageBlockView implements NodeView {
       controller.abort(); this.drag = undefined; this.dom.classList.remove("is-resizing");
       try { if (commit && Math.abs(next - width) >= 1) this.apply({ layout: { width: String(next) } }, original); }
       catch (error) { this.status.textContent = (error as Error).message; }
-      this.present();
+      this.refresh();
       if (commit) this.view.focus();
     };
     document.addEventListener("pointermove", move => {
@@ -180,7 +209,7 @@ export class ImageBlockView implements NodeView {
     const setZoom = (next: number) => { zoom = Math.max(.25, Math.min(4, next)); image.style.transform = `scale(${zoom})`; };
     controls.append(button("Zoom out", ZoomOut, () => setZoom(zoom / 1.25)), button("Zoom in", ZoomIn, () => setZoom(zoom * 1.25)), button("Close expanded image", X, () => dialog.close()));
     const stage = element("div", "pm-image-lightbox-stage"); stage.append(image); dialog.append(controls, stage); document.body.append(dialog);
-    dialog.onclose = () => { dialog.remove(); if (this.dialog === dialog) this.dialog = undefined; this.toolbar.querySelector<HTMLButtonElement>('[aria-label="Expand image"]')?.focus(); };
+    dialog.onclose = () => { dialog.remove(); if (this.dialog === dialog) this.dialog = undefined; (this.touchTrigger ?? this.toolbar.querySelector<HTMLButtonElement>('[aria-label="Expand image"]'))?.focus({ preventScroll: true }); };
     dialog.showModal();
   }
   private cropDialog() {
@@ -244,7 +273,7 @@ export class ImageBlockView implements NodeView {
   update(next: PMNode) {
     if (next.type !== this.node.type || !imageModel(next)) return false;
     if (!next.eq(this.node)) { this.drag?.abort(); this.drag = undefined; this.dom.classList.remove("is-resizing"); }
-    this.node = next; this.present(); return true;
+    this.node = next; this.refresh(); return true;
   }
   stopEvent(event: Event) { return event.target instanceof Element && !!event.target.closest("button, a, input, [role=menu]"); }
   ignoreMutation() { return true; }

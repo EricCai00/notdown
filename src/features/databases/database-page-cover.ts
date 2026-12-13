@@ -1,12 +1,12 @@
 import { createElement, Download } from "lucide";
 import { setUIAttribute, setUIText } from "../../shared/i18n";
-import { vaultAssetUrl } from "../../shared/vault-url";
+import { assetDisplayUrl } from "../../shared/asset-display";
 
 /** The database banner uses the same cover assets and position as its host page. */
 export function renderDatabasePageCover(region: HTMLElement, cover: string, position: number, choose: (anchor: HTMLElement) => void, save: (position: number) => void) {
   region.replaceChildren();
   if (!cover) return () => {};
-  const image = document.createElement("img"); image.className = "page-cover"; image.src = vaultAssetUrl(cover); image.alt = "Database cover";
+  const image = document.createElement("img"); image.className = "page-cover"; image.src = assetDisplayUrl(cover); image.alt = "Database cover";
   image.style.objectPosition = `50% ${position}%`;
   const toolbar = document.createElement("div"); toolbar.className = "page-cover-toolbar";
   const button = (label: string, action: (button: HTMLButtonElement) => void) => {
@@ -25,7 +25,7 @@ export function renderDatabasePageCover(region: HTMLElement, cover: string, posi
     toolbar.replaceChildren(button("Save position", () => { const value = Math.round(candidate); finish(); save(value); }), button("Cancel", () => { candidate = position; preview(); finish(); }));
     region.focus();
   });
-  const download = document.createElement("a"); download.href = vaultAssetUrl(cover); download.download = ""; download.target = "_blank"; download.rel = "noopener noreferrer";
+  const download = document.createElement("a"); download.href = image.src; download.download = ""; download.target = "_blank"; download.rel = "noopener noreferrer";
   setUIAttribute(download, "aria-label", "Download cover"); download.append(createElement(Download, { width: 14, height: 14, "aria-hidden": "true" }));
   toolbar.append(change, reposition, download); region.append(image, toolbar);
   const pointerDown = (event: PointerEvent) => {

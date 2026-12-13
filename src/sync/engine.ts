@@ -1,12 +1,13 @@
 import { hashBytes, randomUUID } from "../vault/crypto";
-import { absent, itemRevision, sameItem, stateRevision, validateRemote,
-  type RemoteItem, type SyncItem, type SyncRemote, type SyncState, type SyncStore } from "./protocol";
+import { absent, canonical, itemRevision, sameItem, stateRevision, validateRemote,
+  type CloudRecordProgress, type RemoteItem, type SyncItem, type SyncRemote, type SyncState, type SyncStore } from "./protocol";
 
 export type SyncProgress = {
   uploaded: number; downloaded: number; conflicts: number;
   phase?: "preparing" | "reading" | "applying" | "scanning" | "uploading" | "finalizing" | "complete";
   completed?: number; total?: number; batch?: number; current?: string;
   bytesCompleted?: number; bytesTotal?: number; startedAt?: number; updatedAt?: number;
+  cloudCheckpoint?: CloudRecordProgress;
 };
 
 /** A durable outbox is replayed unchanged after a lost response. No network request holds the vault lock. */
@@ -21,10 +22,15 @@ export async function synchronize(store: SyncStore, remote: SyncRemote, binding:
   phase("preparing");
   let state = await store.readState();
   let expected = stateRevision(state);
+  const needsInitialWrite = !state || !!state.pending;
   if (state && state.binding !== binding) throw new Error("This local notebook is connected to another cloud notebook. Disconnect it first.");
   state ??= { version: 1, binding, deviceId: randomUUID(), cursor: 0, bases: {}, conflicts: {} };
-  const persist = async () => { await store.writeState(state!, expected); expected = stateRevision(state); report(); };
-  await persist();
+  const persist = async () => {
+    await store.writeState(state!, expected); expected = stateRevision(state);
+    report(state!.cloudCheckpoint ? { cloudCheckpoint: state!.cloudCheckpoint } : {});
+  };
+  if (needsInitialWrite) await persist();
+  else if (state.cloudCheckpoint) report({ cloudCheckpoint: state.cloudCheckpoint });
   const localItems = async () => new Map((await store.list()).map(item => [item.key, item]));
 
   async function reconcile(incoming: RemoteItem, suppliedLocal?: SyncItem) {
@@ -129,30 +135,52 @@ export async function synchronize(store: SyncStore, remote: SyncRemote, binding:
   // Retry the exact operation ID before incorporating later changes; an earlier push may have committed.
   if (state.pending) phase("uploading", { completed: 0, total: state.pending.mutations.length });
   await sendPending();
+  let resolvedConflict = false;
   for (const [key, id] of Object.entries(state.conflicts)) {
     const conflict = await store.getConflict(id);
     if (!conflict) throw new Error("A sync conflict record is missing");
-    if (conflict.resolvedAt) { state.bases[key] = conflict.remote; delete state.conflicts[key]; }
+    if (conflict.resolvedAt) { state.bases[key] = conflict.remote; delete state.conflicts[key]; resolvedConflict = true; }
   }
-  await persist();
+  if (resolvedConflict) await persist();
   for (let page = 0; ; page++) {
     if (page >= 10000) throw new Error("Sync change stream exceeded the safety limit");
     phase("reading", { batch: page + 1 });
-    const pulled = await remote.pull(state.cursor, (completed, total) => report({ completed, total }));
+    const pulled = await remote.pull(state.cursor, (completed, total, index) =>
+      report({ completed, total, ...(index ? { cloudCheckpoint: index } : {}) }));
     if (!Number.isSafeInteger(pulled.cursor) || pulled.cursor < state.cursor ||
         pulled.more && pulled.cursor === state.cursor || !Array.isArray(pulled.items)) throw new Error("Invalid sync cursor");
     // Applying the last generation for each key prevents false conflicts with this device's older uploads.
     const latest = new Map<string, RemoteItem>();
-    for (const entry of pulled.items) { validateRemote(entry); latest.set(entry.item.key, entry); }
+    let previousVersion = state.cursor;
+    for (const entry of pulled.items) {
+      validateRemote(entry);
+      if (pulled.indexProgress && (entry.version <= previousVersion || entry.version > pulled.cursor || latest.has(entry.item.key)))
+        throw new Error("Invalid ordered sync page");
+      previousVersion = entry.version; latest.set(entry.item.key, entry);
+    }
     phase("applying", { completed: 0, total: latest.size });
-    let group: RemoteItem[] = [], bytes = 0;
+    if (!latest.size && !pulled.more && pulled.cursor === state.cursor &&
+        (!pulled.indexProgress || canonical(pulled.indexProgress) === canonical(state.cloudCheckpoint ?? null))) break;
+    let group: RemoteItem[] = [], bytes = 0, attachments = 0, index = pulled.indexProgress;
+    const saveGroup = async (cursor?: number) => {
+      if (group.length) await receive(group);
+      if (index) {
+        index = { ...index, checked: index.checked + group.length, attachmentsChecked: index.attachmentsChecked + attachments };
+        state!.cloudCheckpoint = index;
+      }
+      if (cursor !== undefined) { state!.cursor = cursor; await persist(); }
+      group = []; bytes = 0; attachments = 0;
+    };
     for (const entry of latest.values()) {
       const size = new TextEncoder().encode(JSON.stringify(entry.item)).length;
-      if (group.length && bytes + size > 8 * 1024 * 1024) { await receive(group); group = []; bytes = 0; }
+      // Indexed pulls can checkpoint a verified prefix without rereading the cloud index or splitting network pages.
+      const checkpoint = index && (attachments >= 8 || attachments === 0 && entry.item.kind === "asset");
+      if (group.length && (bytes + size > 8 * 1024 * 1024 || checkpoint))
+        await saveGroup(index ? group.at(-1)!.version : undefined);
       group.push(entry); bytes += size;
+      if (entry.item.kind === "asset") attachments++;
     }
-    if (group.length) await receive(group);
-    state.cursor = pulled.cursor; await persist();
+    await saveGroup(pulled.cursor);
     if (!pulled.more) break;
   }
 

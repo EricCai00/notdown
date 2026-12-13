@@ -95,6 +95,26 @@
   line-height: 1.6;
   margin: 0 0 12px;
 }
+.markdown-settings-dialog > select {
+  width: 100%;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  color: inherit;
+  background: white;
+  font: inherit;
+}
+.markdown-settings-dialog > .syntax-options-panel {
+  position: static;
+  width: 100%;
+  max-height: 62dvh;
+  border: 0;
+  padding: 0 4px;
+  box-shadow: none;
+}
+.markdown-settings-dialog .extension-search {
+  top: 0;
+}
 .syntax-options-panel h3 {
   font-size: 12px;
   margin: 18px 0 10px;

@@ -39,6 +39,8 @@ export function mediaDOM(node: PMNode, previewPDF: boolean): DOMOutputSpec {
   const src = safeReference(node.attrs.src);
   const kind = node.attrs.type;
   const label = node.attrs.caption || mediaFilename(src);
+  if (node.type.name === "block.handwriting") return ["figure", { class: "pm-media-block pm-handwriting-block", "data-media-type": "handwriting", contenteditable: "false" },
+    ["figcaption", {}, ["a", { href: src, class: "media-download", download: label }, label]]];
   if (kind === "file") return ["figure", { class: "pm-media-block pm-file-block", "data-media-type": "file", contenteditable: "false" },
     ["a", { href: src, class: "pm-file-card", download: label },
       ["http://www.w3.org/2000/svg svg", { class: "pm-file-icon", width: "20", height: "20", viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "1.65", "aria-hidden": "true" },
@@ -56,9 +58,9 @@ export function mediaDOM(node: PMNode, previewPDF: boolean): DOMOutputSpec {
   else if ((kind === "audio" || kind === "video") && src)
     content.push([kind, { src, controls: "", preload: "metadata", "aria-label": label }]);
   if (kind === "pdf" && src && previewPDF)
-    content.push(["object", { data: src, type: "application/pdf", width: "100%", height: "480", "aria-label": label }, ["a", { href: src }, "Open PDF"]]);
+    content.push(["object", { data: src, type: "application/pdf", width: "100%", height: "480", "aria-label": label }, ["a", { href: src, target: "_blank", rel: "noopener noreferrer" }, "Open PDF"]]);
   if (kind === "audio" || kind === "video") {
     if (node.attrs.caption) content.push(["figcaption", { class: "pm-media-caption" }, node.attrs.caption]);
-  } else content.push(["figcaption", {}, ["a", { href: src, class: "media-download" }, label]]);
+  } else content.push(["figcaption", {}, ["a", { href: src, class: "media-download", target: kind === "pdf" ? "_blank" : null, rel: kind === "pdf" ? "noopener noreferrer" : null }, label]]);
   return ["figure", { class: `pm-media-block pm-${kind}-block`, "data-media-type": kind, contenteditable: "false" }, ...content];
 }

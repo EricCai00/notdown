@@ -1,5 +1,10 @@
 import { contextBridge, ipcRenderer } from "electron";
 contextBridge.exposeInMainWorld("notdownDesktop", {
+  agentAccess: {
+    get: () => ipcRenderer.invoke("agent:access"),
+    set: (mode: string) => ipcRenderer.invoke("agent:set-access", mode),
+    copy: (format: string) => ipcRenderer.invoke("agent:copy-config", format),
+  },
   uiLanguage: {
     get: () => ipcRenderer.invoke("ui:language:get"),
     set: (value: "en" | "zh-CN") => ipcRenderer.invoke("ui:language:set", value),

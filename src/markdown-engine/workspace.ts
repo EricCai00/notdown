@@ -14,13 +14,14 @@ import { defaultKeymap, indentWithTab } from "@codemirror/commands";
 import { foldGutter, foldKeymap } from "@codemirror/language";
 import { markdownSourceLanguage } from "./source-language";
 import { BlockEditor } from "../editor/prosemirror-editor.js";
+import { mediaInsertMarkdown } from "../blocks/media-insert";
 import { insertFormats } from "../editor/insert-format";
 import { inlineColorNames } from "../editor/inline-colors";
 import { footnoteChoices, newFootnote, type FootnoteInput } from "../editor/footnotes";
 import { editorSchema } from "../document/editor-schema";
 import type { Page } from "../shared/types.js";
 import { escape as escapeHtml } from "../shared/types.js";
-import { DocumentSession } from "./session.js";
+import { DocumentSession, sourceEditorOffset, type TitleJoinLocation } from "./session.js";
 import { renameDocumentPageSource } from "../features/metadata/pandoc-page-title";
 import { extensionCategoryHeading } from "../catalog/extension-categories";
 import {
@@ -57,9 +58,13 @@ interface Options {
   recentPages?: () => string[];
   currentPage?: () => Page | undefined;
   onChange(source: string, config: SyntaxConfig): void;
+  onPageTitleChange?(title: string): void;
+  titleField?: HTMLInputElement | HTMLTextAreaElement;
   onSavePage?: () => Promise<boolean>;
   onMode(mode: EditMode): void;
   onInsert(): void;
+  uploadNote?: (file: File) => Promise<{ path: string }>;
+  uploadAttachment?: (file: File) => Promise<{ path: string }>;
   onError(error: unknown): void;
   onOpenPage?: (id: string, reference?: InternalReference) => void;
   onCreatePage?: (title: string, parent: string | null) => Promise<Page | null>;
@@ -90,6 +95,8 @@ export class MarkdownWorkspace {
   private expected: { pane: string; top: number } | undefined;
   private pageScroll: { outer: number; inner: number } | undefined;
   private readonly pagePane: HTMLElement;
+  private readonly dialectSelect: HTMLSelectElement;
+  private readonly extensionPanel: HTMLElement;
   constructor(
     readonly root: HTMLElement,
     private options: Options,
@@ -98,7 +105,9 @@ export class MarkdownWorkspace {
     this.mappingDoc = this.session.snapshot.doc;
     root.className = "markdown-workspace";
     root.innerHTML = `<div class="editing-toolbar"><div class="editing-modes" role="group" aria-label="Editing view" data-i18n-aria-label="Editing view"><button type="button" data-mode="source" data-i18n="Source">Source</button><button type="button" data-mode="split" data-i18n="Split">Split</button><button type="button" data-mode="document" data-i18n="Page">Page</button></div><label class="dialect-label"><span data-i18n="Dialect">Dialect</span> <select aria-label="Markdown dialect" data-i18n-aria-label="Markdown dialect">${dialectGroups.map((group) => `<optgroup label="${group.label}">${group.dialects.map((v) => `<option value="${v.id}" ${v.native ? "" : "disabled"}>${v.label}</option>`).join("")}</optgroup>`).join("")}</select></label><details class="syntax-options"><summary data-i18n="Extensions">Extensions</summary><div class="syntax-options-panel"></div></details><label class="scroll-toggle"><input type="checkbox" checked aria-label="Sync scrolling" data-i18n-aria-label="Sync scrolling"><span data-i18n="Sync scrolling">Sync scrolling</span></label><span class="editing-state" aria-live="polite"></span></div><div class="editing-panes"><section class="source-pane" aria-label="Source pane" data-i18n-aria-label="Source pane"><div class="pane-title" data-i18n="Markdown source">Markdown source</div><div class="source-mount"></div></section><section class="page-pane" aria-label="Page pane" data-i18n-aria-label="Page pane"><div class="pane-title" data-i18n="Page · Editable">Page · Editable</div><div id="editor"></div></section></div>`;
-    root.querySelector(".syntax-options-panel")!.innerHTML = `<div class="extension-search"><input type="search" aria-label="Search extensions" placeholder="Search by name, ID, or description" autocomplete="off" data-i18n-placeholder="Search by name, ID, or description" data-i18n-aria-label="Search extensions"><p class="extension-search-count" role="status"></p></div><div class="syntax-options-content"></div>`;
+    this.dialectSelect = root.querySelector(".dialect-label select")!;
+    this.extensionPanel = root.querySelector(".syntax-options-panel")!;
+    this.extensionPanel.innerHTML = `<div class="extension-search"><input type="search" aria-label="Search extensions" placeholder="Search by name, ID, or description" autocomplete="off" data-i18n-placeholder="Search by name, ID, or description" data-i18n-aria-label="Search extensions"><p class="extension-search-count" role="status"></p></div><div class="syntax-options-content"></div>`;
     this.pagePane = root.querySelector(".page-pane")!;
     const newline = options.source.match(/\r\n|\n|\r/)?.[0] ?? "\n";
     this.source = new EditorView({
@@ -128,6 +137,11 @@ export class MarkdownWorkspace {
           Prec.high(
             EditorView.domEventHandlers({
               keydown: (event) => {
+                if (event.key === "Backspace" && !event.isComposing && event.keyCode !== 229 &&
+                    !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && this.joinTitleFromSource()) {
+                  event.preventDefault();
+                  return true;
+                }
                 if (
                   !event.isComposing &&
                   !event.altKey &&
@@ -138,6 +152,11 @@ export class MarkdownWorkspace {
                   return this.history(event.shiftKey ? "redo" : "undo");
                 }
                 return false;
+              },
+              beforeinput: (event) => {
+                if (event.inputType !== "deleteContentBackward" || !event.cancelable || event.isComposing || !this.joinTitleFromSource()) return false;
+                event.preventDefault();
+                return true;
               },
             }),
           ),
@@ -183,6 +202,7 @@ export class MarkdownWorkspace {
         ],
       }),
     });
+    const upload = options.uploadAttachment;
     this.blocks = new BlockEditor(root.querySelector("#editor")!, {
       interactionMode: options.interactionMode,
       canTouchDrag: options.canTouchDrag,
@@ -193,8 +213,27 @@ export class MarkdownWorkspace {
       recentPages: options.recentPages,
       currentPage: options.currentPage,
       onSavePage: options.onSavePage,
+      onDropNotes: options.uploadNote && (async files => {
+        const { config } = this.session.snapshot;
+        const sources: string[] = [];
+        for (const file of files) {
+          const { path } = await options.uploadNote!(file);
+          sources.push(mediaInsertMarkdown("handwriting", file.name, path, config));
+        }
+        return sources.join("");
+      }),
+      onPasteImages: upload && (async files => {
+        const { config } = this.session.snapshot;
+        const images: string[] = [];
+        for (const file of files) {
+          const { path } = await upload(file);
+          images.push(mediaInsertMarkdown("image", file.name, path, config));
+        }
+        return images.join("");
+      }),
       codec: this.codec(),
       onHistory: (direction) => this.history(direction),
+      onJoinPageTitle: index => this.joinTitle({ index }),
       canCommand: (name) => commandEnabled(this.session.snapshot.config, name),
       onOpenPage: options.onOpenPage,
       onCreatePage: options.onCreatePage,
@@ -244,7 +283,7 @@ export class MarkdownWorkspace {
         { signal },
       ),
     );
-    root.querySelector("select")!.addEventListener(
+    this.dialectSelect.addEventListener(
       "change",
       (event) => {
         const variant = (event.target as HTMLSelectElement)
@@ -257,12 +296,12 @@ export class MarkdownWorkspace {
       },
       { signal },
     );
-    root.querySelector(".extension-search input")!.addEventListener(
+    this.extensionPanel.querySelector(".extension-search input")!.addEventListener(
       "input",
       () => this.controls(),
       { signal },
     );
-    root.querySelector(".syntax-options-panel")!.addEventListener(
+    this.extensionPanel.addEventListener(
       "change",
       (event) => {
         const target = event.target as HTMLInputElement;
@@ -278,7 +317,7 @@ export class MarkdownWorkspace {
       },
       { signal },
     );
-    root.querySelector(".syntax-options-panel")!.addEventListener(
+    this.extensionPanel.addEventListener(
       "click",
       (event) => {
         if ((event.target as Element).closest("[data-reset-extensions]"))
@@ -337,7 +376,7 @@ export class MarkdownWorkspace {
     this.root.dataset.variant = config.variant;
     this.rMarkdown?.update(this.session.snapshot);
     this.rNotebook?.update(this.session.snapshot);
-    const panel = this.root.querySelector<HTMLElement>(".syntax-options-panel")!;
+    const panel = this.extensionPanel;
     const variantChanged = panel.dataset.variant !== config.variant;
     const query = panel.querySelector<HTMLInputElement>('.extension-search input')!.value.trim().toLowerCase();
     const terms = query.split(/\s+/).filter(Boolean);
@@ -351,8 +390,7 @@ export class MarkdownWorkspace {
     const filteredPending = pending.filter(name => matches(name));
     const count = filtered.length + filteredPending.length;
     panel.querySelector(".extension-search-count")!.textContent = `${count} of ${available.length + pending.length} extensions`;
-    (this.root.querySelector("select") as HTMLSelectElement).value =
-      config.variant;
+    this.dialectSelect.value = config.variant;
     panel.querySelector(".syntax-options-content")!.innerHTML =
       `<p data-i18n="Changing rules reinterprets the source. Disabled custom blocks retain their original text and can be edited in source view.">Changing rules reinterprets the source. Disabled custom blocks retain their original text and can be edited in source view.</p><p>${config.variant === "notdown" ? "Notdown includes Notion-flavored Markdown syntax and enables all Notdown blocks by default. You can turn individual blocks off below." : "Dialect defaults follow the linked upstream specification. Notdown blocks are optional; choose the Notdown dialect to enable them by default."} ${escapeHtml(pandocDefaultVersion)} <span data-i18n="badges are comparison data only, not the defaults for other products. Built-in syntax is listed separately without switches.">badges are comparison data only, not the defaults for other products. Built-in syntax is listed separately without switches.</span></p>${groupExtensions(filtered, config.variant)
         .map(
@@ -390,6 +428,22 @@ export class MarkdownWorkspace {
       this.session.snapshot.source,
       this.session.snapshot.config,
     );
+  }
+  openSyntaxSetting(setting: "dialect" | "extensions", dialog: HTMLDialogElement) {
+    const menu = this.root.querySelector<HTMLDetailsElement>(".syntax-options")!;
+    menu.open = false;
+    const dialect = setting === "dialect";
+    const owner = dialect ? this.root.querySelector(".dialect-label")! : menu;
+    const control = dialect ? this.dialectSelect : this.extensionPanel;
+    dialog.classList.add("markdown-settings-dialog");
+    dialog.append(control);
+    const close = () => dialog.close();
+    this.abort.signal.addEventListener("abort", close, { once: true });
+    dialog.addEventListener("close", () => {
+      if (control.parentElement === dialog) owner.append(control);
+      this.abort.signal.removeEventListener("abort", close);
+    }, { once: true });
+    (dialect ? this.dialectSelect : this.extensionPanel.querySelector<HTMLInputElement>("input[type=search]")!).focus();
   }
   private syncSource() {
     const text = this.session.snapshot.source.replace(/\r\n|\r/g, "\n"),
@@ -451,14 +505,108 @@ export class MarkdownWorkspace {
   history(direction: "undo" | "redo") {
     this.flush();
     if (this.pending || this.blocks.isComposing()) return true;
+    const edit = this.session.titleEditFor(direction), field = this.options.titleField;
+    const restoreTitle = edit && field && !field.readOnly && field.value === (direction === "undo" ? edit.after : edit.before);
     if (this.session[direction]()) {
+      if (restoreTitle) this.options.onPageTitleChange?.(direction === "undo" ? edit.before : edit.after);
       this.blocks.setCodec(this.codec());
       this.blocks.replaceDocument(this.session.snapshot.doc);
       this.syncSource();
       this.controls();
       this.publish();
+      if (restoreTitle) {
+        if ((direction === "undo") === (edit.kind === "join")) this.focusTitleParagraph(edit);
+        else this.focusTitle(field, edit.caret);
+      }
     }
     return true;
+  }
+  private focusTitle(field: HTMLInputElement | HTMLTextAreaElement, caret: number) {
+    field.focus();
+    field.setSelectionRange(caret, caret);
+  }
+  private focusTitleParagraph(boundary: { index: number; sourceOffset: number; sourceEnd: number }) {
+    if (this.root.dataset.mode === "source") {
+      const { source } = this.session.snapshot;
+      this.source.dispatch({ selection: { anchor: sourceEditorOffset(source, boundary.sourceOffset),
+        head: sourceEditorOffset(source, boundary.sourceEnd) }, scrollIntoView: true });
+      this.source.focus();
+    } else this.blocks.focusParagraphStart(boundary.index);
+  }
+  private joinTitleFromSource() {
+    const { selection } = this.source.state;
+    // Inside a source line, Backspace edits the literal Markdown. The title
+    // splitter can also place the caret inside an explicit paragraph tag.
+    if (selection.main.from > 0 && this.session.snapshot.titleEdit?.kind !== "split") return false;
+    return selection.ranges.length === 1 && this.joinTitle({ from: selection.main.from, to: selection.main.to });
+  }
+  private applyTitleEdit(title: string) {
+    this.options.onPageTitleChange?.(title);
+    this.blocks.replaceDocument(this.session.snapshot.doc);
+    this.syncSource();
+    this.publish();
+  }
+  private joinTitle(location?: TitleJoinLocation) {
+    const field = this.options.titleField;
+    if (this.destroyed || !field || field.readOnly || field.disabled || !field.isConnected ||
+        this.blocks.isComposing() || this.source.composing) return false;
+    try {
+      // The block key handler already flushed its DOM observer. Other entry
+      // points may still have source input waiting for a visual projection.
+      if (!location || !("index" in location)) this.capture();
+      if (this.pending) return false;
+      const previous = this.session.snapshot;
+      const edit = this.session.joinPageTitle(field.value, location, field instanceof HTMLInputElement);
+      if (!edit) return false;
+      if (previous !== this.session.snapshot) this.applyTitleEdit(edit.after);
+      this.focusTitle(field, edit.caret);
+    } catch (error) { this.options.onError(error); }
+    return true;
+  }
+  handleTitleInput(event: KeyboardEvent | InputEvent, field: HTMLInputElement | HTMLTextAreaElement) {
+    if (event.isComposing || field.readOnly || field.disabled) return;
+    let inputType: string;
+    if (event instanceof KeyboardEvent) {
+      if (event.keyCode === 229) return;
+      const key = event.key.toLowerCase();
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && (key === "z" || key === "y")) {
+        inputType = key === "y" || event.shiftKey ? "historyRedo" : "historyUndo";
+      } else {
+        if (key === "enter") event.preventDefault();
+        if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+        if (key === "enter") inputType = "insertParagraph";
+        else if (key === "delete") inputType = "deleteContentForward";
+        else return;
+      }
+    } else {
+      if (!event.cancelable) return;
+      inputType = event.inputType;
+    }
+    if (inputType === "historyUndo" || inputType === "historyRedo") {
+      const history = inputType === "historyUndo" ? "undo" : "redo";
+      const edit = this.session.titleEditFor(history);
+      if (edit && field.value === (history === "undo" ? edit.after : edit.before)) {
+        event.preventDefault();
+        this.history(history);
+      }
+      return;
+    }
+    if (inputType === "deleteContentForward") {
+      if (field.selectionStart === field.value.length && field.selectionEnd === field.selectionStart && this.joinTitle()) event.preventDefault();
+      return;
+    }
+    if (inputType !== "insertParagraph" && inputType !== "insertLineBreak") return;
+    event.preventDefault();
+    this.capture();
+    if (this.pending || this.source.composing || this.blocks.isComposing()) return;
+    try {
+      const before = field.value, head = before.slice(0, field.selectionStart ?? before.length);
+      const after = head.trim() ? head : field.placeholder || "Untitled page";
+      const tail = before.slice(field.selectionEnd ?? before.length);
+      const boundary = this.session.splitPageTitle(before, after, tail, head.length);
+      this.applyTitleEdit(after);
+      this.focusTitleParagraph(boundary);
+    } catch (error) { this.options.onError(error); }
   }
   setPageTitle(title: string) {
     this.capture();
@@ -599,7 +747,8 @@ export class MarkdownWorkspace {
   private positionExtensions() {
     const menu = this.root.querySelector<HTMLDetailsElement>(".syntax-options")!;
     if (!menu.open) return;
-    const panel = menu.querySelector<HTMLElement>(".syntax-options-panel")!;
+    const panel = this.extensionPanel;
+    if (panel.parentElement !== menu) return;
     const anchor = menu.getBoundingClientRect();
     const width = panel.getBoundingClientRect().width;
     // CSS keeps the panel attached to the button; only shift it at viewport edges.

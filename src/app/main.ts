@@ -1,6 +1,7 @@
 import { databaseViewIconHTML } from "../features/databases/database-view-icon";
 import { setUIAttribute, setUIText, t, installUILanguage, languageChanged, languageReady } from "../shared/i18n";
 import { mountLanguageSettings } from "./language-settings";
+import { mountAgentSettings } from "../features/vault/agent-settings";
 import { mountWikiViewPicker } from "../features/databases/wiki-view-picker";
 import { createDatabaseView } from "../features/databases/database-create-view";
 import { chooseDatabase } from "../features/databases/database-create";
@@ -14,6 +15,7 @@ import { graphHTML, mountGraph } from "../features/pages/graph-view";
 import { buildMindmap } from "../features/pages/mindmap-model";
 import { mountMindmap } from "../features/pages/mindmap-view";
 import { openImportDialog } from "../features/vault/import-dialog";
+import { uploadNote, openNoteImport } from "../features/notability/import-dialog";
 import { openNotionImportDialog } from "../features/vault/notion-import-dialog";
 import { refreshExternalEntities } from "../features/references/external-client";
 import { openExternalLibrary } from "../features/references/external-library-dialog";
@@ -35,6 +37,7 @@ import "./workspace-tabs.css";
 import { vaultAssetUrl, vaultPageUrl, vaultPrefix } from "../shared/vault-url";
 import { sourceFileMenu, handleSourceFile } from "../features/pages/source-file";
 import { pageViews, renderPageViewSwitcher, type PageView } from "../features/pages/page-view-switcher";
+import { mountPageStatus } from "../features/pages/page-status";
 import { mountConflictDiff } from "../features/pages/conflict-diff";
 import "../features/pages/conflict-diff.css";
 import { insertMenuItems } from "../editor/insert-menu";
@@ -64,6 +67,7 @@ import type { PageMutation } from "../vault/vault";
 import { openPageHistory } from "../features/pages/history-dialog";
 import { openPeople } from "../features/people/people-view";
 import { openAssetLibrary } from "../features/assets/asset-library";
+import { uploadAttachment } from "../features/assets/upload";
 import { openPeopleEvent, refreshPeople } from "../features/people/people-client";
 import { personMention } from "../features/people/person";
 import { plainText } from "../shared/plain-text";
@@ -98,6 +102,8 @@ import { installSidebarLayout } from "./sidebar-layout";
 import { renderBreadcrumb } from "../blocks/breadcrumb-view";
 import { PageNavigation, parseRoute, type PageRoute } from "../features/pages/page-navigation";
 import { PageBacklinks } from "../features/pages/page-backlinks";
+import { PageAnalysisClient } from "../features/pages/page-analysis-client";
+import { analyzeWorkspacePage } from "../features/pages/workspace-page-analysis";
 import { WorkspacePageSnapshots } from "../features/pages/page-snapshots";
 import { isPageCoverPath, openPageCoverPicker } from "../features/pages/page-cover-picker";
 import "../features/pages/page-cover-picker.css";
@@ -107,6 +113,7 @@ initializeEmojiStyle();
 type LibraryView = "gallery" | "list" | "tree" | "graph";
 let pages: Page[] = [];
 let current: Page | null = null;
+let pageStatus: ReturnType<typeof mountPageStatus>;
 let editor: BlockEditor | undefined;
 let workspace: MarkdownWorkspace | undefined;
 let editorChanged = false;
@@ -117,6 +124,8 @@ let mindmapCleanup: (() => void) | undefined;
 let libraryView: LibraryView = "gallery";
 let library = false;
 let vaultListSources = new Map<string, DatabaseDataSource>();
+let vaultGalleryCleanup: (() => void) | undefined;
+let vaultListGeneration = 0;
 let databaseWorkspace: DatabaseWorkspace | undefined;
 let wikiHomeSnapshot: DatabaseSnapshot | undefined;
 let wikiPickerCleanup: (() => void) | undefined;
@@ -144,22 +153,18 @@ async function readDatabaseList(): Promise<Database[]> {
 }
 const pageSnapshots = new WorkspacePageSnapshots();
 let directPageNavigation = false;
-type WorkspaceOverview = { pages: Page[]; resources: Database[] };
+type WorkspaceOverview = { pages: Page[]; resources: Database[]; snapshot?: string };
 async function fetchWorkspacePages(): Promise<WorkspaceOverview>;
 async function fetchWorkspacePages(isCurrent: () => boolean): Promise<WorkspaceOverview | undefined>;
 async function fetchWorkspacePages(isCurrent?: () => boolean): Promise<WorkspaceOverview | undefined> {
-  let loaded: Page[], resources: Database[];
-  if (isCurrent) {
-    // Queue one background scan at a time so a new page read can get between
-    // them; stop obsolete work before queuing another expensive operation.
-    loaded = await pageSnapshots.load();
-    if (!isCurrent()) return;
-    resources = await readDatabaseList();
-    if (!isCurrent()) return;
-    await Promise.all([refreshExternalEntities(), refreshPeople()]);
-    if (!isCurrent()) return;
-  } else [loaded, resources] = await Promise.all([pageSnapshots.load(), readDatabaseList(), refreshExternalEntities(), refreshPeople()]);
-  return { resources, pages: loaded.map(page => page.databaseId && isWikiDatabase(resources.find(database => database.id === page.databaseId)) ? { ...page, wiki: true } : page) };
+  const snapshot = await pageSnapshots.load();
+  if (isCurrent && !isCurrent()) return;
+  // Older services and plain page-list responses still need the database API.
+  const resources = snapshot.databases ?? await readDatabaseList();
+  if (isCurrent && !isCurrent()) return;
+  pageAnalysis.retain(snapshot.pages);
+  const wikis = new Set(resources.filter(isWikiDatabase).map(database => database.id));
+  return { resources, snapshot: snapshot.snapshot, pages: snapshot.pages.map(page => page.databaseId && wikis.has(page.databaseId) ? { ...page, wiki: true } : page) };
 }
 async function refreshWorkspacePages(): Promise<Page[]> {
   cancelOverviewRefresh();
@@ -181,9 +186,9 @@ function scheduleOverviewRefresh() {
   if (overviewLoading) { overviewAgain = true; return; }
   overviewTimer = setTimeout(() => void refreshOverview(), 300);
 }
-async function refreshOverview() {
-  if (navigation?.loading) { scheduleOverviewRefresh(); return; }
-  if (overviewLoading) return;
+async function refreshOverview(reloadOpenPage = false) {
+  if (navigation?.loading) { if (!reloadOpenPage) scheduleOverviewRefresh(); return; }
+  if (overviewLoading || reloadOpenPage && !canReloadOpenPage()) return;
   overviewLoading = true;
   const generation = overviewGeneration, previousPages = pages, previousDatabases = databases;
   const revisions = () => JSON.stringify([pages.map(page => [page.id, page.revision]), databases.map(database => [database.id, database.revision])]);
@@ -195,15 +200,44 @@ async function refreshOverview() {
     if (pages !== previousPages || databases !== previousDatabases || revisions() !== before) { overviewAgain = true; return; }
     pages = loaded.pages;
     databases = loaded.resources;
-    renderSidebar();
-    if (current && !library) renderRelations();
-    // Never replace current, its body/revision, or its mounted editor here.
+    if (revisions() !== before) {
+      renderSidebar();
+      updateCounts();
+      if (library) { renderLibraryResults(); if (libraryView === "list") void refreshVaultListSources(); }
+      if (databaseRoute && !databaseRoute.id) databaseWorkspace?.refreshCatalog(databases);
+      if (current && !library) renderRelations();
+    }
+    // A navigation refresh only updates the catalog. Check the mounted revision
+    // separately so a later poll still picks up changes seen by that refresh.
+    if (current && !library && reloadOpenPage) {
+      const latest = pages.find(page => page.id === current!.id);
+      if (latest?.revision !== current.revision && canReloadOpenPage()) {
+        if (!latest) {
+          if (await showLibrary()) {
+            current = null;
+            toast("This page was moved to Trash or removed externally.");
+          }
+        } else {
+          current = structuredClone(latest);
+          renderDocument();
+          toast("Loaded external changes to the Markdown file.");
+        }
+      }
+    }
   } catch (error) {
     console.warn("Workspace overview refresh:", error);
   } finally {
     overviewLoading = false;
     if (overviewAgain) { overviewAgain = false; scheduleOverviewRefresh(); }
   }
+}
+function canReloadOpenPage() {
+  captureEditor();
+  return !(
+    databaseWorkspace || workspace?.blocks.databaseViewsDirty || dirty || editorChanged || saving ||
+    conflict || pageActionBusy || sidebarDrag.isDragging() ||
+    document.querySelector("#dialog, .page-context-menu, .page-metadata-dialog[open], .people-dialog[open], .attachments-dialog[open]")
+  );
 }
 let dirty = false;
 let saving: Promise<boolean> | null = null;
@@ -227,6 +261,10 @@ let navigation: PageNavigation | undefined;
 let workspaceTabs: WorkspaceTabs | undefined;
 let refreshApplicationMenu: (() => void) | undefined;
 const backlinks = new PageBacklinks();
+const pageAnalysis = new PageAnalysisClient(
+  () => new Worker(new URL("../features/pages/workspace-page-worker.ts", import.meta.url), { type: "module" }),
+  analyzeWorkspacePage,
+);
 
 function updateNavigationButtons() {
   const back = document.querySelector<HTMLButtonElement>('[data-action="history-back"]');
@@ -357,13 +395,9 @@ function readDraft(id: string) {
 }
 function status(text: string, kind = "") {
   renderTabs();
-  const el = document.querySelector("#save-status");
-  if (el) {
-    if (el.className === kind && el.querySelector("span")?.textContent === text) return;
-    el.className = kind;
-    el.innerHTML = `${icon(kind === "error" ? "circle-alert" : "circle-check")}<span data-i18n="${e(text)}">${e(t(text))}</span>`;
-    refreshIcons();
-  }
+  if (current && !library) pageStatus.setPage(current);
+  if (conflict) pageStatus.setLocal("Conflict · Both versions preserved", "error");
+  else pageStatus.setLocal(text, kind);
 }
 function markDirty() {
   if (!current) return;
@@ -376,6 +410,7 @@ function markDirty() {
 }
 async function save(): Promise<boolean> {
   if (editor?.isComposing() || workspace?.source.composing) return false;
+  await workspace?.blocks.flushImagePastes();
   if (wikiHomeMenu?.title === "Wiki views" && !await wikiHomeMenu.save()) return false;
   if (databaseWorkspace && !(await databaseWorkspace.flush())) return false;
   if (workspace && !(await workspace.blocks.flushDatabaseViews())) return false;
@@ -449,7 +484,6 @@ async function save(): Promise<boolean> {
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) {
         conflict = error.data;
-        status("Conflict · Both versions preserved", "error");
         showConflict();
       } else {
         status("Save failed · Draft preserved in browser", "error");
@@ -556,7 +590,8 @@ function shell() {
     <nav class="main-nav"><button data-action="home">${icon("layout-dashboard")}<span data-i18n="Vault">Vault</span><span id="page-count">${pages.length}</span></button><button data-action="databases">${icon("table-2")}<span data-i18n="Databases">Databases</span></button><button data-action="attachments">${icon("paperclip")}<span data-i18n="Attachments">Attachments</span></button><button data-action="people">${icon("user")}<span data-i18n="People">People</span></button><button data-action="graph">${icon("waypoints")}<span data-i18n="Graph">Graph</span></button><button data-action="conflicts">${icon("git-branch")}<span data-i18n="Conflicts and versions">Conflicts and versions</span></button></nav>
     <div id="database-api-notice" class="database-api-notice" role="status" ${databaseApiAvailable ? "hidden" : ""}>${e(databaseRestartMessage)}<button data-action="retry-databases" data-i18n="Check connection">Check connection</button></div><div id="favorite-pages"></div><div class="section-label" data-page-root-drop title="Drop a page here to move it to the vault root" data-i18n-title="Drop a page here to move it to the vault root"><span data-i18n="Private pages">Private pages</span>${button("new", "plus", "New page")}</div><div id="page-tree"></div>
     <div class="sidebar-bottom"><button class="new-page" data-action="import">${icon("folder-input")}<span data-i18n="Import">Import</span></button><button class="new-page" data-action="trash" data-page-trash-drop>${icon("trash-2")}<span data-i18n="Trash">Trash</span></button><a class="markdown-lab-link" data-experimental="block-explorer" data-sidebar-hidden href="/block-catalog.html" target="_blank" rel="noopener">${icon("blocks")}<span data-i18n="Block Explorer">Block Explorer</span>${icon("arrow-up-right")}</a><a class="markdown-lab-link" data-experimental="markdown-lab" data-sidebar-hidden href="/markdown-lab.html" target="_blank" rel="noopener">${icon("code-xml")}<span data-i18n="Markdown Lab">Markdown Lab</span>${icon("arrow-up-right")}</a><div class="local-badge"><span></span><span data-i18n="Local Markdown vault">Local Markdown vault</span></div><button data-action="settings">${icon("settings-2")}<span data-i18n="Workspace settings">Workspace settings</span>${icon("chevron-right")}</button></div>
-  </aside><div class="main-shell"><header class="topbar">${button("sidebar", "panel-left", "Toggle sidebar")}<nav class="page-history" aria-label="Page history" data-i18n-aria-label="Page history">${button("history-back", "arrow-left", "Back", "disabled")}${button("history-forward", "arrow-right", "Forward", "disabled")}</nav><div id="breadcrumb"></div><div class="top-actions"><span id="save-status"></span><details id="page-view-switcher" class="page-options page-view-switcher" name="topbar-menu" hidden></details>${sourceFileMenu()}<details id="page-options" class="page-options" name="topbar-menu">${pageOptions()}</details></div></header><main id="main"></main><footer class="statusbar"><span>${icon("hard-drive")}<span id="footer-location" data-i18n="Markdown · Local files">Markdown · Local files</span></span><span id="word-count"></span></footer></div>`;
+  </aside><div class="main-shell"><header class="topbar">${button("sidebar", "panel-left", "Toggle sidebar")}<nav class="page-history" aria-label="Page history" data-i18n-aria-label="Page history">${button("history-back", "arrow-left", "Back", "disabled")}${button("history-forward", "arrow-right", "Forward", "disabled")}</nav><div id="breadcrumb"></div><div class="top-actions"><details id="page-status" class="page-options" name="topbar-menu" hidden></details><details id="page-view-switcher" class="page-options page-view-switcher" name="topbar-menu" hidden></details>${sourceFileMenu()}${button("toggle-favorite", "star", "Add to Favorites", 'aria-pressed="false" hidden')}<details id="page-options" class="page-options" name="topbar-menu">${pageOptions()}</details></div></header><main id="main"></main><footer class="statusbar"><span>${icon("hard-drive")}<span id="footer-location" data-i18n="Markdown · Local files">Markdown · Local files</span></span><span id="word-count"></span></footer></div>`;
+  pageStatus = mountPageStatus(app.querySelector<HTMLDetailsElement>("#page-status")!);
   app.classList.add("workspace-layout");
   // Keep the search and navigation at the top, with vault management in the footer.
   app.querySelector(".sidebar-bottom")!.append(app.querySelector(".workspace-switch")!);
@@ -633,6 +668,8 @@ function captureEditor() {
   }
 }
 function destroyEditor() {
+  vaultGalleryCleanup?.(); vaultGalleryCleanup = undefined;
+  vaultListGeneration++;
   mindmapCleanup?.(); mindmapCleanup = undefined;
   wikiPickerCleanup?.(); wikiPickerCleanup = undefined; wikiHomeMenu?.destroy(); wikiHomeMenu = undefined;
   databaseWorkspace?.destroy();
@@ -778,7 +815,29 @@ async function loadPage(id: string, allowTrashed = false, isCurrent = () => true
   if (!activePages) scheduleOverviewRefresh();
   return true;
 }
+function topbarPage() {
+  if (library) return;
+  if (!databaseRoute) {
+    const shown = current && wikiPresentationPage(current);
+    return shown ? pages.find(page => page.id === shown.id) ?? shown : undefined;
+  }
+  const database = databases.find(item => item.id === databaseRoute?.id);
+  return database && pages.find(page => page.id === (database.pageId ?? database.id) && page.databaseId === database.id);
+}
 function refreshBreadcrumbs() {
+  const page = topbarPage();
+  pageStatus?.setPage(library ? undefined : current ?? page, !!databaseRoute);
+  const star = document.querySelector<HTMLButtonElement>('[data-action="toggle-favorite"]');
+  if (star) {
+    star.hidden = !page || !!page.trashed;
+    const pressed = String(!!page?.favorite);
+    if (star.getAttribute("aria-pressed") !== pressed) {
+      star.setAttribute("aria-pressed", pressed);
+      const label = page?.favorite ? "Remove from Favorites" : "Add to Favorites";
+      setUIAttribute(star, "title", label);
+      setUIAttribute(star, "aria-label", label);
+    }
+  }
   const sourceMenu = document.querySelector<HTMLDetailsElement>("#source-file-options");
   if (sourceMenu) {
     sourceMenu.hidden = !current || library;
@@ -889,6 +948,7 @@ function renderDocument() {
   renderPageDecoration();
   void renderDatabasePageProperties(p);
   const title = document.querySelector<HTMLTextAreaElement>("#page-title")!;
+  title.onbeforeinput = event => workspace?.handleTitleInput(event, title);
   title.style.height = `${title.scrollHeight}px`;
   renderRelations();
   updateCounts();
@@ -919,12 +979,29 @@ function pageOptions() {
   if (library)
     return `<summary class="icon-button" aria-label="Workspace options" data-i18n-aria-label="Workspace options">${icon("ellipsis")}</summary><div class="page-options-menu" role="menu"><button role="menuitem" data-action="settings">${icon("settings-2")}<span data-i18n="Settings">Settings</span></button></div>`;
   const modes = pageViews;
-  return `<summary class="icon-button" aria-label="Page options" title="Page options" data-i18n-title="Page options" data-i18n-aria-label="Page options">${icon("ellipsis")}</summary><div class="page-options-menu" role="menu">${current ? `<small data-i18n="Page">Page</small>${pageActionsHTML(wikiForPage(current) ? { ...wikiPresentationPage(current), wiki: true } : current, "data-current-page-action")}<hr>` : ""}<small data-i18n="View">View</small>${current && !wikiForPage(current) ? `<button type="button" role="menuitemcheckbox" aria-checked="${current.fullWidth === true}" data-action="page-full-width">${icon("columns-2")}<span data-i18n="Full width">Full width</span>${current.fullWidth ? icon("check") : ""}</button>` : ""}${modes.map(([v, i, label]) => `<button role="menuitemradio" aria-checked="${view === v}" data-view="${v}">${icon(i)}<span data-i18n="${e(label)}">${e(t(label))}</span>${v === "source" ? "<kbd>Ctrl E</kbd>" : ""}</button>`).join("")}<hr/><button role="menuitem" data-action="page-history">${icon("git-branch")}<span data-i18n="Page history">Page history</span></button><button role="menuitem" data-action="page-attachments">${icon("paperclip")}<span data-i18n="Page attachments">Page attachments</span></button><button role="menuitem" data-action="page-properties">${icon("tags")}<span data-i18n="Page properties">Page properties</span></button><button role="menuitem" data-action="export">${icon("download")}<span data-i18n="Export HTML">Export HTML</span></button><button role="menuitem" data-action="export-text">${icon("file-text")}<span data-i18n="Export plain text">Export plain text</span></button><button role="menuitem" data-action="settings">${icon("settings-2")}<span data-i18n="Settings">Settings</span></button></div>`;
+  return `<summary class="icon-button" aria-label="Page options" title="Page options" data-i18n-title="Page options" data-i18n-aria-label="Page options">${icon("ellipsis")}</summary><div class="page-options-menu" role="menu">${current ? `<small data-i18n="Page">Page</small>${pageActionsHTML(wikiForPage(current) ? { ...wikiPresentationPage(current), wiki: true } : current, "data-current-page-action")}<hr>` : ""}
+    ${current ? `<button type="button" role="menuitem" aria-haspopup="dialog" data-action="markdown-dialect">${icon("file-code-2")}<span data-i18n="Markdown dialect">${e(t("Markdown dialect"))}</span></button>
+    <button type="button" role="menuitem" aria-haspopup="dialog" data-action="markdown-extensions">${icon("sliders-horizontal")}<span data-i18n="Markdown extensions">${e(t("Markdown extensions"))}</span></button><hr>` : ""}
+    <small data-i18n="View">View</small>${current && !wikiForPage(current) ? `<button type="button" role="menuitemcheckbox" aria-checked="${current.fullWidth === true}" data-action="page-full-width">${icon("columns-2")}<span data-i18n="Full width">Full width</span>${current.fullWidth ? icon("check") : ""}</button>` : ""}${modes.map(([v, i, label]) => `<button role="menuitemradio" aria-checked="${view === v}" data-view="${v}">${icon(i)}<span data-i18n="${e(label)}">${e(t(label))}</span>${v === "source" ? "<kbd>Ctrl E</kbd>" : ""}</button>`).join("")}
+    <hr/><button role="menuitem" data-action="page-history">${icon("git-branch")}<span data-i18n="Page history">Page history</span></button><button role="menuitem" data-action="page-attachments">${icon("paperclip")}<span data-i18n="Page attachments">Page attachments</span></button><button role="menuitem" data-action="page-properties">${icon("tags")}<span data-i18n="Page properties">Page properties</span></button><button role="menuitem" data-action="export">${icon("download")}<span data-i18n="Export HTML">Export HTML</span></button><button role="menuitem" data-action="export-text">${icon("file-text")}<span data-i18n="Export plain text">Export plain text</span></button><button role="menuitem" data-action="settings">${icon("settings-2")}<span data-i18n="Settings">Settings</span></button></div>`;
 }
 function renderPageOptions() {
   document.querySelector("#page-options")!.innerHTML = pageOptions();
   renderPageViewSwitcher(view, !!current && !library && !databaseRoute);
   refreshIcons();
+}
+function applyEditorPageTitle(value: string) {
+  if (!current) return;
+  current.title = value;
+  const field = document.querySelector<HTMLTextAreaElement>("#page-title");
+  if (field && !field.readOnly) {
+    field.value = value;
+    field.style.height = "auto";
+    field.style.height = `${field.scrollHeight}px`;
+  }
+  pages = pages.map(page => page.id === current!.id ? { ...current! } : page);
+  refreshBreadcrumbs();
+  renderSidebar();
 }
 function renderContent() {
   if (!current) return;
@@ -940,12 +1017,15 @@ function renderContent() {
       content.querySelector<HTMLElement>("#editing-workspace")!,
       {
         metadataHost: document.querySelector<HTMLElement>("#page-metadata")!,
+        titleField: document.querySelector<HTMLTextAreaElement>("#page-title")!,
         source: current.body,
         config:
           current.syntax ?? defaultSyntax(current.bodyFormat || "markdown"),
         mode: view as EditMode,
         pages: () => pages,
         recentPages,
+        uploadAttachment,
+        uploadNote,
         currentPage: () => current?.id === pageId ? current : undefined,
         onSavePage: async () => generation === editorGeneration && current?.id === pageId && await save(),
         onDeleteChildPages: (ids, isCurrent) => deleteChildPages(ids,
@@ -968,6 +1048,7 @@ function renderContent() {
           renderSidebar();
           return created;
         },
+        onPageTitleChange: applyEditorPageTitle,
         onChange: (source, config) => {
           if (generation !== editorGeneration || current?.id !== pageId) return;
           editorChanged = false;
@@ -975,17 +1056,7 @@ function renderContent() {
           current.syntax = config;
           current.bodyFormat = syntaxFormat(config);
           const linkedTitle = documentPageTitle(source, config);
-          if (linkedTitle !== undefined && current.title !== linkedTitle) {
-            current.title = linkedTitle;
-            const title = document.querySelector<HTMLTextAreaElement>("#page-title");
-            if (title) {
-              title.value = linkedTitle;
-              title.style.height = "auto";
-              title.style.height = `${title.scrollHeight}px`;
-            }
-            pages = pages.map(page => page.id === current!.id ? { ...current! } : page);
-            renderSidebar();
-          }
+          if (linkedTitle !== undefined && current.title !== linkedTitle) applyEditorPageTitle(linkedTitle);
           markDirty();
           scheduleToc();
         },
@@ -1153,6 +1224,7 @@ function scheduleToc() {
   clearTimeout(tocUpdateTimer);
   tocUpdateTimer = setTimeout(renderToc, 500);
 }
+let relationsGeneration = 0;
 function renderRelations() {
   if (!current) return;
   const pageId = current.id;
@@ -1166,10 +1238,15 @@ function renderRelations() {
     // Native summary activation also handles Enter/Space. Record only user choices.
     childPageExpansion.set(pageId, !childPages.open);
   });
-  const incoming = backlinks.incoming(pages, current);
-  document.querySelector("#backlinks")!.innerHTML = incoming.length
+  const generation = ++relationsGeneration, host = document.querySelector<HTMLElement>("#backlinks")!;
+  const isCurrent = () => generation === relationsGeneration && current?.id === pageId && !library && !databaseRoute && host.isConnected;
+  void backlinks.incoming(pages, current, isCurrent, async page => (await pageAnalysis.read(page)).references).then(incoming => {
+    if (!incoming || !isCurrent()) return;
+    host.innerHTML = incoming.length
     ? `<section class="relations"><h3>${icon("link-2")}<span data-i18n="Backlinks">Backlinks</span> <span>${incoming.length}</span></h3>${incoming.map((p) => `<button class="backlink" data-open="${e(p.id)}">${pageIcon(p)}${e(p.title)}</button>`).join("")}</section>`
     : "";
+    refreshIcons();
+  }).catch(error => console.warn("Backlink refresh:", error));
 }
 function updateCounts() {
   const el = document.querySelector("#word-count");
@@ -1186,38 +1263,53 @@ async function showLibrary(selected = libraryView) {
 
 async function loadLibrary(selected = libraryView, isCurrent = () => true): Promise<boolean> {
   if (!(await save()) || !isCurrent()) return false;
+  cancelOverviewRefresh();
   closeModal();
   closePageContextMenu();
-  const loaded = await refreshWorkspacePages();
-  const sources = new Map<string, DatabaseDataSource>();
-  if (selected === "list" && databaseApiAvailable) {
-    const ids = [...new Set(loaded.map(page => page.dataSourceId).filter((id): id is string => !!id))];
-    const results = await Promise.allSettled(ids.map(id => api<DatabaseDataSource>(`/data-sources/${encodeURIComponent(id)}`)));
-    for (const result of results) if (result.status === "fulfilled") sources.set(result.value.id, result.value);
-    if (isCurrent() && results.some(result => result.status === "rejected")) toast("Some property names could not be loaded.");
-  }
-  if (!isCurrent() || !(await save()) || !isCurrent()) return false;
   destroyEditor();
   library = true;
   libraryView = selected;
-  pages = loaded;
-  vaultListSources = sources;
   renderLibrary();
   renderSidebar();
   updateCounts();
+  scheduleOverviewRefresh();
+  if (selected === "list") void refreshVaultListSources();
   return true;
+}
+async function refreshVaultListSources() {
+  const generation = ++vaultListGeneration;
+  if (!databaseApiAvailable) return;
+  const isCurrent = () => generation === vaultListGeneration && library && libraryView === "list";
+  const ids = [...new Set(pages.map(page => page.dataSourceId).filter((id): id is string => !!id))];
+  if (!ids.length) { vaultListSources.clear(); return; }
+  const sources = new Map<string, DatabaseDataSource>();
+  let failed = false;
+  // Older backends expose individual schemas only. Bound that fallback rather
+  // than queueing one full vault scan per source at once.
+  try {
+    const loaded = await api<DatabaseDataSource[]>("/data-sources/schemas");
+    for (const source of loaded) sources.set(source.id, source);
+  } catch (error) {
+    if (!isCurrent()) return;
+    if (!(error instanceof ApiError) || error.status !== 404) { console.warn("Vault properties:", error); return; }
+    await Promise.all(Array.from({ length: Math.min(4, ids.length) }, async () => {
+      while (ids.length && isCurrent()) {
+        const id = ids.shift()!;
+        try { const source = await api<DatabaseDataSource>(`/data-sources/${encodeURIComponent(id)}`); sources.set(source.id, source); }
+        catch { failed = true; }
+      }
+    }));
+  }
+  if (!isCurrent()) return;
+  vaultListSources = sources;
+  renderLibraryResults();
+  if (failed) toast("Some property names could not be loaded.");
 }
 function renderLibrary() {
   graphCleanup?.();
   graphCleanup = undefined;
   renderPageOptions();
   refreshBreadcrumbs();
-  const byId = new Map(pages.map(page => [page.id, page]));
-  const filtered = pages.filter((p) =>
-    `${p.title} ${p.body} ${JSON.stringify(p.properties)} ${libraryView === "list" ? vaultListProperties(p, vaultListSources.get(p.dataSourceId!), byId).map(property => `${property.name} ${property.value}`).join(" ") : ""}`
-      .toLowerCase()
-      .includes(search.toLowerCase()),
-  );
   const modes: [LibraryView, string, string][] = [
     ["gallery", "layout-grid", "Gallery"],
     ["list", "table-2", "List"],
@@ -1225,10 +1317,23 @@ function renderLibrary() {
     ["graph", "waypoints", "Graph"],
   ];
   document.querySelector("#main")!.innerHTML =
-    `<section class="library"><div class="library-intro"><div><h1 data-i18n="Vault">Vault</h1></div><button class="primary-button" data-action="new">${icon("plus")}<span data-i18n="New page">New page</span></button></div>
+    `<section class="library${libraryView === "graph" ? " library--graph" : ""}">${libraryView === "graph" ? "" : `<div class="library-intro"><div><h1 data-i18n="Vault">Vault</h1></div><button class="primary-button" data-action="new">${icon("plus")}<span data-i18n="New page">New page</span></button></div>`}
     <div class="library-toolbar"><div class="tabs">${modes.map(([v, i, label]) => `<button data-library-view="${v}" class="${libraryView === v ? "selected" : ""}">${icon(i)}<span data-i18n="${e(label)}">${e(t(label))}</span></button>`).join("")}</div><label class="library-search">${icon("search")}<input id="library-search" aria-label="Filter pages" placeholder="Filter pages…" value="${e(search)}"  data-i18n-placeholder="Filter pages…" data-i18n-aria-label="Filter pages"/></label></div>
-    <div id="library-results">${libraryView === "gallery" ? galleryHTML(filtered) : libraryView === "list" ? listHTML(filtered) : libraryView === "graph" ? graphHTML(filtered) : libraryTreeHTML(filtered)}</div></section>`;
-  if (libraryView === "gallery") mountVaultGallery(document.querySelector<HTMLElement>(".library")!, filtered);
+    <div id="library-results"></div></section>`;
+  renderLibraryResults();
+}
+function renderLibraryResults() {
+  const host = document.querySelector<HTMLElement>(".library"), results = host?.querySelector<HTMLElement>("#library-results");
+  if (!host || !results) return;
+  vaultGalleryCleanup?.(); vaultGalleryCleanup = undefined;
+  graphCleanup?.(); graphCleanup = undefined;
+  host.querySelector(".vault-gallery-preview-setting")?.remove();
+  const byId = new Map(pages.map(page => [page.id, page]));
+  const query = search.toLowerCase();
+  const filtered = query ? pages.filter(p =>
+    `${p.title} ${p.body} ${JSON.stringify(p.properties)} ${libraryView === "list" ? vaultListProperties(p, vaultListSources.get(p.dataSourceId!), byId).map(property => `${property.name} ${property.value}`).join(" ") : ""}`.toLowerCase().includes(query)) : pages;
+  results.innerHTML = libraryView === "gallery" ? galleryHTML(filtered) : libraryView === "list" ? listHTML(filtered) : libraryView === "graph" ? graphHTML(filtered) : libraryTreeHTML(filtered);
+  if (libraryView === "gallery") vaultGalleryCleanup = mountVaultGallery(host, filtered);
   const graphRoot = document.querySelector<HTMLElement>("#library-results .graph-view");
   if (graphRoot) graphCleanup = mountGraph(graphRoot, filtered, pages);
   document.querySelectorAll<HTMLDetailsElement>(".library-tree details[data-tree-page]").forEach(details => {
@@ -1239,11 +1344,12 @@ function renderLibrary() {
   refreshIcons();
 }
 function galleryHTML(list: Page[]) {
+  const byId = new Map(pages.map(page => [page.id, page]));
   return list.length
     ? `<div class="gallery">${list
         .map(
           p =>
-            `<button class="gallery-card" data-open="${e(p.id)}"><div class="card-body"><h3>${pageIcon(p)}<span>${e(p.title)}</span></h3><div class="card-footer"><span>${e(p.parent ? pages.find((x) => x.id === p.parent)?.title || "Child page" : "Root page")}</span>${icon("arrow-up-right")}</div></div></button>`,
+            `<button class="gallery-card" data-open="${e(p.id)}"><div class="card-body"><h3>${pageIcon(p)}<span>${e(p.title)}</span></h3><div class="card-footer"><span>${e(p.parent ? byId.get(p.parent)?.title || "Child page" : "Root page")}</span>${icon("arrow-up-right")}</div></div></button>`,
         )
         .join("")}</div>`
     : `<p class="empty-state" data-i18n="No matching pages.">No matching pages.</p>`;
@@ -1263,10 +1369,12 @@ function libraryTreeHTML(list: Page[]) {
   if (!list.length) return `<p class="empty-state" data-i18n="No matching pages.">No matching pages.</p>`;
   const ids = new Set(list.map((p) => p.id));
   const seen = new Set<string>();
+  const childrenByParent = new Map<string, Page[]>();
+  for (const page of list) if (page.parent) { const children = childrenByParent.get(page.parent) ?? []; children.push(page); childrenByParent.set(page.parent, children); }
   const row = (p: Page, depth: number): string => {
     if (seen.has(p.id)) return "";
     seen.add(p.id);
-    const children = list.filter(c => c.parent === p.id && !seen.has(c.id));
+    const children = (childrenByParent.get(p.id) ?? []).filter(c => !seen.has(c.id));
     const content = `<button data-open="${e(p.id)}">${pageIcon(p)}${e(p.title)}</button><span class="muted">${p.body.length} <span data-i18n="characters">characters</span></span>`;
     if (!children.length) return `<li><div class="library-tree-row"><span class="library-tree-chevron-space" aria-hidden="true"></span>${content}</div></li>`;
     // Roots are level 1. Open levels 1 and 2 to show exactly three levels.
@@ -1457,11 +1565,15 @@ async function deleteChildPages(ids: string[], isCurrent: () => boolean): Promis
 
 async function loadDatabases(id?: string, isCurrent = () => true, viewId?: string): Promise<boolean> {
   if (!(await save()) || !isCurrent()) return false;
-  const loadedPages = await refreshWorkspacePages();
-  if (!isCurrent() || !(await save()) || !isCurrent()) return false;
+  cancelOverviewRefresh();
+  const loadedPages = pages;
   if (id && databaseApiAvailable && !databases.some(database => database.id === id)) {
-    toast("This database is in Trash or no longer exists.");
-    id = undefined; viewId = undefined;
+    databases = await readDatabaseList();
+    if (!isCurrent()) return false;
+    if (!databases.some(database => database.id === id)) {
+      toast("This database is in Trash or no longer exists.");
+      id = undefined; viewId = undefined;
+    }
   }
   const wiki = databases.find(database => database.id === id && isWikiDatabase(database));
   if (wiki && !viewId && loadedPages.find(page => page.id === (wiki.homePageId ?? wiki.pageId ?? wiki.id))?.databaseProxy) viewId = wiki.viewIds[0];
@@ -1484,6 +1596,7 @@ async function loadDatabases(id?: string, isCurrent = () => true, viewId?: strin
   const controller = new DatabaseWorkspace(host, {
     vaultKey: vaultPath,
     initialViewId: viewId,
+    saveStatus: (text, kind) => { if (databaseWorkspace === controller) status(text, kind); },
     viewChanged: () => {
       if (databaseWorkspace !== controller) return;
       const selected = controller.selectedViewId;
@@ -1500,7 +1613,7 @@ async function loadDatabases(id?: string, isCurrent = () => true, viewId?: strin
     createWiki: () => createDatabase(null, undefined, "wiki"),
 
   });
-  try { await controller.load(id); }
+  try { await controller.load(id, databases); }
   catch (error) { controller.destroy(); throw error; }
   if (!isCurrent() || !(await save()) || !isCurrent()) { controller.destroy(); return false; }
   closeModal(); closePageContextMenu(); destroyEditor();
@@ -1510,7 +1623,8 @@ async function loadDatabases(id?: string, isCurrent = () => true, viewId?: strin
   document.querySelector("#main")!.replaceChildren(host);
   const sourceMenu = document.querySelector<HTMLElement>("#source-file-options"); if (sourceMenu) sourceMenu.hidden = true;
   renderPageOptions();
-  status("Local database"); renderSidebar(); updateCounts(); refreshIcons();
+  status(controller.dirty ? "Unsaved changes" : "Saved locally", controller.dirty ? "pending" : ""); renderSidebar(); updateCounts(); refreshIcons();
+  scheduleOverviewRefresh();
   return true;
 }
 
@@ -1597,6 +1711,11 @@ async function mutateSidebarPage(page: Page, patch: PageMetadataPatch | "duplica
       }
     }
     pages = await refreshWorkspacePages();
+    if (saved.databaseId && pages.find(page => page.id === saved.id)?.revision === saved.revision) {
+      const database = databases.find(item => item.id === saved.databaseId);
+      databaseWorkspace?.presentHost(saved, database);
+      if (database && wikiHomeSnapshot?.database.id === database.id) wikiHomeSnapshot.database = database;
+    }
     const related = saved.relatedPages?.find(page => page.id === current?.id);
     if (related && current && !dirty && !editorChanged) {
       Object.assign(current, related);
@@ -2113,9 +2232,10 @@ function showSettings() {
   settingsDialog.querySelectorAll(".settings-section")[1]?.append(listRow, listHint);
   const groups = mountSettingsLayout(settingsDialog, settingsBody);
   mountLanguageSettings(groups.workspace);
+  void mountAgentSettings(groups.connections);
   void mountRuntimeSettings(groups.advanced);
   void mountServiceSettings(groups.connections);
-  void mountSyncSettings(groups.sync, { beforeSync: save }, {
+  void mountSyncSettings(groups.sync, { beforeSync: save, readStatus: pageStatus.readStatus, syncActivity: pageStatus.syncActivity }, {
     vaultName: vaultPath.split(/[\\/]/).filter(Boolean).pop(),
   });
   void mountHistorySettings(groups.sync, save);
@@ -2142,6 +2262,7 @@ function showSettings() {
 }
 function showConflict() {
   if (!conflict) return;
+  status("Conflict · Both versions preserved", "error");
   const disk = conflict.current as Page,
     proposed = conflict.proposed as Page;
   const draft = current?.id === proposed?.id ? current : proposed;
@@ -2819,7 +2940,7 @@ async function handleInsert(id: string) {
   };
   if (
     id === "toc" &&
-    workspace && enabled(workspace.session.snapshot.config, "toc_directives") && !usesNotionSyntax(workspace.session.snapshot.config)
+    workspace && enabled(workspace.session.snapshot.config, "toc_directives")
   )
     snippets.toc = "\n\n[toc]\n\n";
   if (id === "callout" && workspace && !usesNotionSyntax(workspace.session.snapshot.config) && enabled(workspace.session.snapshot.config, "alerts"))
@@ -2904,22 +3025,7 @@ async function handleInsert(id: string) {
           const file = input.files?.[0];
           if (!file) return;
           if (!mediaFileMatches(id, file)) throw new Error(`Choose ${id === "image" || id === "audio" ? "an" : "a"} ${id} file.`);
-          if (file.size > 15 * 1024 * 1024)
-            throw new Error("Attachments can be up to 15 MB.");
-          const data = await new Promise<string>((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onerror = reject;
-            reader.onload = () => resolve(String(reader.result).split(",")[1]);
-            reader.readAsDataURL(file);
-          });
-          const result = await api<{ path: string }>("/assets", {
-            method: "POST",
-            body: JSON.stringify({
-              name: file.name,
-              contentType: file.type || "application/octet-stream",
-              data,
-            }),
-          });
+          const result = (id === "handwriting" || id === "file" && /\.note$/i.test(file.name)) ? await uploadNote(file) : await uploadAttachment(file);
           if (current?.id !== ownerId || workspace !== ownerWorkspace || editor !== ownerEditor ||
               JSON.stringify(workspace?.session.snapshot.config || current!.syntax || defaultSyntax(current!.bodyFormat)) !== originalConfig) {
             toast("File uploaded. Return to the original page to insert it.");
@@ -3132,7 +3238,7 @@ document.addEventListener("click", (event) => {
         break;
       case "retry-databases": {
         if (!(await save())) break;
-        if (databaseRoute) await loadDatabases(databaseRoute.id, undefined, databaseRoute.viewId);
+        if (databaseRoute) { databases = await readDatabaseList(); await loadDatabases(databaseRoute.id, undefined, databaseRoute.viewId); }
         else { pages = await refreshWorkspacePages(); renderSidebar(); if (!databaseApiAvailable) toast(databaseRestartMessage); }
         break;
       }
@@ -3189,11 +3295,47 @@ document.addEventListener("click", (event) => {
       case "settings":
         showSettings();
         break;
+      case "sync-settings":
+        showSettings();
+        document.querySelector<HTMLButtonElement>('.settings-navigation [aria-controls="settings-sync"]')?.click();
+        break;
+      case "toggle-favorite": {
+        const page = topbarPage();
+        if (page && !page.trashed) await handlePageAction(page, "favorite");
+        break;
+      }
+      case "markdown-dialect":
+      case "markdown-extensions": {
+        if (!current || library) break;
+        const readingView = workspace ? undefined : view;
+        if (readingView) { view = "document"; renderDocument(); }
+        const dialect = actionEl.dataset.action === "markdown-dialect";
+        document.querySelector<HTMLElement>("#page-options > summary")?.focus();
+        const target = workspace;
+        if (!target) break;
+        const dialog = modal(dialect ? "Markdown dialect" : "Markdown extensions", "");
+        target.openSyntaxSetting(dialect ? "dialect" : "extensions", dialog);
+        if (readingView) dialog.addEventListener("close", () => {
+          if (workspace !== target || view !== "document") return;
+          view = readingView;
+          renderDocument();
+          document.querySelector<HTMLElement>("#page-options > summary")?.focus();
+        }, { once: true });
+        break;
+      }
       case "import": {
-        const dialog = modal("Import", `<p data-i18n="Choose where to import your notes from.">Choose where to import your notes from.</p><div class="import-source-options"><button class="secondary-button" data-action="import-folder" aria-label="Import Markdown folder" data-i18n-aria-label="Import Markdown folder">${icon("folder-input")}<span><span data-i18n="Import Markdown folder">Import Markdown folder</span><small data-i18n="Copy local Markdown files and attachments.">Copy local Markdown files and attachments.</small></span></button><button class="secondary-button" data-action="import-notion" aria-label="Import from Notion API" data-i18n-aria-label="Import from Notion API">${icon("globe")}<span><span data-i18n="Import from Notion API">Import from Notion API</span><small data-i18n="Import pages and databases from Notion.">Import pages and databases from Notion.</small></span></button><button class="secondary-button" data-action="external-references" aria-label="External references" data-i18n-aria-label="External references">${icon("link")}<span><span data-i18n="External references">External references</span><small data-i18n="Review unknown references and local links.">Review unknown references and local links.</small></span></button></div>`);
+        const dialog = modal("Import", `<p data-i18n="Choose where to import your notes from.">Choose where to import your notes from.</p><div class="import-source-options"><button class="secondary-button" data-action="import-notability">${icon("pen-line")}<span data-i18n="Import Notability notes">Import Notability notes</span></button><button class="secondary-button" data-action="import-folder" aria-label="Import Markdown folder" data-i18n-aria-label="Import Markdown folder">${icon("folder-input")}<span><span data-i18n="Import Markdown folder">Import Markdown folder</span><small data-i18n="Copy local Markdown files and attachments.">Copy local Markdown files and attachments.</small></span></button><button class="secondary-button" data-action="import-notion" aria-label="Import from Notion API" data-i18n-aria-label="Import from Notion API">${icon("globe")}<span><span data-i18n="Import from Notion API">Import from Notion API</span><small data-i18n="Import pages and databases from Notion.">Import pages and databases from Notion.</small></span></button><button class="secondary-button" data-action="external-references" aria-label="External references" data-i18n-aria-label="External references">${icon("link")}<span><span data-i18n="External references">External references</span><small data-i18n="Review unknown references and local links.">Review unknown references and local links.</small></span></button></div>`);
         setUIAttribute(dialog, "aria-label", "Import");
         break;
       }
+      case "import-notability":
+        closeModal();
+        openNoteImport(save, async ids => {
+          pages = await refreshWorkspacePages();
+          renderSidebar();
+          if (ids.length) await openPage(ids[0]);
+        });
+        break;
       case "import-folder":
         closeModal();
         openImportDialog({ save, complete: async ids => {
@@ -3307,12 +3449,8 @@ document.addEventListener("input", (event) => {
     renderToc();
   }
   if (target.id === "library-search") {
-    const start = target.selectionStart;
     search = target.value;
-    renderLibrary();
-    const next = document.querySelector<HTMLInputElement>("#library-search")!;
-    next.focus();
-    next.setSelectionRange(start, start);
+    renderLibraryResults();
   }
 });
 document.addEventListener("change", (event) => {
@@ -3388,9 +3526,16 @@ document.addEventListener(
       ]?.focus();
       return;
     }
-    if (event.key === "Enter" && eventTarget.id === "page-title") {
-      event.preventDefault();
-      if (view === "document") editor?.focus();
+    if (eventTarget.id === "page-title" && (event.key === "Enter" || event.key === "Delete" ||
+        (event.ctrlKey || event.metaKey) && ["z", "y"].includes(event.key.toLowerCase()))) {
+      const field = eventTarget as HTMLTextAreaElement;
+      if (event.key === "Enter" && !workspace && current && !field.readOnly && event.keyCode !== 229 &&
+          !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+        view = "document";
+        renderDocument();
+      }
+      if (workspace) workspace.handleTitleInput(event, field);
+      else if (event.key === "Enter") event.preventDefault();
       return;
     }
     if (
@@ -3532,17 +3677,15 @@ async function boot() {
   if (location.pathname.startsWith("/v/") && !vaultPrefix()) throw new Error("Invalid knowledge base URL. Open the root address to choose a vault.");
   if (vaultPrefix() === location.pathname) { location.replace(location.pathname + "/" + location.search + location.hash); return; }
   const [loaded, info] = await Promise.all([
-    refreshWorkspacePages(),
+    fetchWorkspacePages(),
     api<{ vaultPath: string; vaultManagement?: boolean; capabilities?: { pageNavigation?: number } }>("/status"),
   ]);
-  pages = loaded;
+  pages = loaded.pages;
+  databases = loaded.resources;
   vaultPath = info.vaultPath;
   browserVaultManagement = !!info.vaultManagement;
   directPageNavigation = info.capabilities?.pageNavigation === 1;
-  void refreshPeople().catch(error => console.warn("People refresh:", error));
-  const refreshReferences = () => { void Promise.all([refreshPeople(), refreshExternalEntities()]).catch(error => console.warn("Reference refresh:", error)); };
-  window.addEventListener("focus", refreshReferences);
-  setInterval(() => { if (document.visibilityState === "visible") refreshReferences(); }, 5000);
+  const refreshReferences = (snapshot?: string) => { void Promise.all([refreshPeople(), refreshExternalEntities(snapshot)]).catch(error => console.warn("Reference refresh:", error)); };
   document.body.classList.toggle(
     "color-headings",
     localStorage.getItem("notdown-color") === "on",
@@ -3555,6 +3698,7 @@ async function boot() {
   else if (pages.length && route?.kind !== "vault")
     await loadPage(pages.find((p) => p.id === linked || linked && p.legacyIds?.includes(linked))?.id || pages.find((p) => p.id === saved || saved && p.legacyIds?.includes(saved))?.id || pages[0].id);
   else await loadLibrary(route?.kind === "vault" ? route.view : "gallery");
+  cancelOverviewRefresh(); // The first route already has a fresh overview.
   navigation = new PageNavigation(
     databaseRoute ?? (current && !library ? { kind: "page", id: current.id, ...(route?.kind === "page" && route.id === current.id && route.fragment ? { fragment: route.fragment } : {}) } : { kind: "vault", view: libraryView }),
     async (route, isCurrent, allowTrashed) => {
@@ -3596,52 +3740,13 @@ async function boot() {
     revealReference(internalReference("#" + encodeURIComponent(route.fragment))!);
   app.inert = false;
   app.removeAttribute("aria-busy");
-  startReminders(() => pages, vaultPath, toast);
-  installSyncScheduler({ beforeSync: save });
-  setInterval(() => {
-    captureEditor();
-    if (
-      databaseWorkspace ||
-      workspace?.blocks.databaseViewsDirty ||
-      dirty ||
-      editorChanged ||
-      saving ||
-      conflict ||
-      pageActionBusy ||
-      sidebarDrag.isDragging() ||
-      document.querySelector(".page-context-menu") ||
-      document.querySelector("#dialog, .people-dialog[open], .attachments-dialog[open]")
-    )
-      return;
-    void (async () => {
-      const [latest, latestDatabases] = await Promise.all([api<Page[]>("/pages"), readDatabaseList()]);
-      const changed =
-        JSON.stringify(latest.map((p) => [p.id, p.revision])) !==
-        JSON.stringify(pages.map((p) => [p.id, p.revision])) || JSON.stringify(latestDatabases) !== JSON.stringify(databases);
-      captureEditor();
-      if (databaseWorkspace || workspace?.blocks.databaseViewsDirty || dirty || editorChanged || saving || conflict || pageActionBusy || sidebarDrag.isDragging() || document.querySelector("#dialog, .page-context-menu, .page-metadata-dialog[open], .people-dialog[open], .attachments-dialog[open]") || !changed) return;
-      pages = latest;
-      databases = latestDatabases;
-      renderSidebar();
-      if (library) renderLibrary();
-      else if (current) {
-        const latestCurrent = latest.find((p) => p.id === current!.id);
-        if (!latestCurrent) {
-          destroyEditor();
-          current = null;
-          await showLibrary();
-          toast("This page was moved to Trash or removed externally.");
-          return;
-        }
-        if (latestCurrent && latestCurrent.revision !== current.revision) {
-          destroyEditor();
-          current = latestCurrent;
-          renderDocument();
-          toast("Loaded external changes to the Markdown file.");
-        }
-      }
-    })().catch((error) => console.warn("Workspace refresh:", error));
-  }, 5000);
+  // Reference indexing must not queue ahead of the first destination read.
+  setTimeout(() => refreshReferences(loaded.snapshot), 0);
+  window.addEventListener("focus", () => refreshReferences());
+  setInterval(() => { if (document.visibilityState === "visible") refreshReferences(); }, 5000);
+  startReminders(() => pages, vaultPath, toast, async page => (await pageAnalysis.read(page)).reminders);
+  installSyncScheduler({ beforeSync: save, canStartSync: () => !navigation?.loading, readStatus: pageStatus.readStatus, syncActivity: pageStatus.syncActivity });
+  setInterval(() => { void refreshOverview(true); }, 5000);
 }
 void boot().catch((error) => {
   app.inert = false;

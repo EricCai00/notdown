@@ -47,6 +47,7 @@ export function createDatabaseFiles(host: { root: string; platform: VaultPlatfor
   let current = new Map<string, { source: string; document: DatabaseDocument }>();
   let forced = new Set<string>();
   let pageIdChanges = new Map<string, string>();
+  let navigation: { raw: string | null; sources: Map<string, string>; index: DatabaseIndex } | undefined;
   const file = (id: string) => { assertId(id); return path.join(folder, `${id}.json`); };
   async function documents() {
     const found = new Map<string, { source: string; document: DatabaseDocument }>();
@@ -55,12 +56,14 @@ export function createDatabaseFiles(host: { root: string; platform: VaultPlatfor
       const stat = await fs.lstat(folder); if (!stat.isDirectory() || stat.isSymbolicLink()) throw new VaultError(422, "databases/ must be a real directory");
       entries = await fs.readdir(folder, { withFileTypes: true });
     } catch (error) { if ((error as StorageError).code === "ENOENT") return found; throw error; }
-    for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-      if (!entry.name.endsWith(".json")) continue;
+    const ids = entries.filter(entry => entry.name.endsWith(".json")).sort((a, b) => a.name.localeCompare(b.name)).map(entry => {
       if (!entry.isFile() || entry.isSymbolicLink()) throw new VaultError(422, "Database files cannot be symbolic links or directories");
-      const id = entry.name.slice(0, -5); assertId(id);
-      const source = (await host.readOptional(file(id)))!;
-      let document: unknown; try { document = JSON.parse(source); } catch { throw new VaultError(422, `Invalid database JSON: ${entry.name}; original file preserved`); }
+      const id = entry.name.slice(0, -5); assertId(id); return id;
+    });
+    const sources = fs.readTexts ? await fs.readTexts(ids.map(file)) : undefined;
+    for (const [i, id] of ids.entries()) {
+      const source = sources ? sources[i] : (await host.readOptional(file(id)))!;
+      let document: unknown; try { document = JSON.parse(source); } catch { throw new VaultError(422, `Invalid database JSON: ${id}.json; original file preserved`); }
       validateDatabaseDocument(document, id); found.set(id, { source, document });
     }
     return found;
@@ -197,6 +200,12 @@ export function createDatabaseFiles(host: { root: string; platform: VaultPlatfor
     if (after !== before) files.push({ path: "metadata.json", before, after });
     return files;
   }
+  async function refreshDocuments() {
+    const found = await documents();
+    if (inventoryRead && (found.size !== baseline.size || [...found.keys()].some(id => !baseline.has(id)))) throw new VaultError(409, "The database file inventory changed during this operation; original files were preserved. Reopen before retrying.");
+    current = found;
+    if (!inventoryRead) { baseline = new Map(current); inventoryRead = true; }
+  }
   return {
     folder, file, plan, portableMetadata,
     snapshots() { return [...baseline].map(([id, value]) => ({ path: "databases/" + id + ".json", source: value.source })); },
@@ -204,11 +213,16 @@ export function createDatabaseFiles(host: { root: string; platform: VaultPlatfor
     remapPageIds(ids: Map<string, string>) { pageIdChanges = ids; },
     force(ids: string[]) { for (const id of ids) forced.add(id); },
     async read(raw: DatabaseIndex) {
-      const found = await documents();
-      if (inventoryRead && (found.size !== baseline.size || [...found.keys()].some(id => !baseline.has(id)))) throw new VaultError(409, "The database file inventory changed during this operation; original files were preserved. Reopen before retrying.");
-      current = found;
-      if (!inventoryRead) { baseline = new Map(current); inventoryRead = true; }
+      await refreshDocuments();
       return project(structuredClone(raw));
+    },
+    async navigationIndex(raw: string | null, parse: (source: string | null) => DatabaseIndex) {
+      await refreshDocuments();
+      if (!navigation || navigation.raw !== raw || current.size !== navigation.sources.size ||
+          [...current].some(([id, entry]) => navigation!.sources.get(id) !== entry.source)) {
+        navigation = { raw, sources: new Map([...current].map(([id, entry]) => [id, entry.source])), index: project(parse(raw)) };
+      }
+      return navigation.index;
     },
     async accept() { current = await documents(); baseline = new Map(current); inventoryRead = true; forced.clear(); pageIdChanges.clear(); },
     async listDocuments() { return [...(await documents()).values()].map(value => value.document); },

@@ -39,18 +39,21 @@ The first time you create the same remote knowledge library, you can only operat
 
 ## Network and request limits
 
+- During a bulk attachment upload, Notdown reads the manifest and chunk directories to check several files in one request. It reuses completed uploads, verifies existing chunks before publishing a missing manifest, and uses individual file checks when a directory listing is unavailable, incomplete, or reaches Nutstore’s 750-entry limit. Other devices can read the same attachment format.
 - The desktop uses the local Node service to initiate requests; Android uses restricted native HTTPS requests, supports PROPFIND, MKCOL and other WebDAV methods, and refuses to pass credentials following redirects.
 - Mobile browser preview is still limited by browser CORS. The local test service in the preview is available, which does not mean that the real Nut Cloud allows the browser to access cross-domain; real mobile phone access should use Android APK.
 - WebDAV The two attempts of automatic synchronization are separated by at least about one minute; only the small entry file is read when there are no changes. A maximum of 32 changes can be submitted in each batch to avoid updating the remote index separately for each page.
-- Every device, every knowledge base, is now using every single30 The minute240 The following requested budget: The free account limits provided by the Nut Cloud documentation are limited to one per person.30 The minute600 Other devices and applications in the account will also consume requests; the local budget is not equal to the service end guarantee.
-- When encountering 429/503, the content will be retained and paused by Retry-After or the default cooling time; restarting will not clear the saved cooling state. Stop automatic retries after 401/403 and use **Sign in again** to update the application password.
+- On `dav.jianguoyun.com`, the client continues until the server asks it to wait. Nutstore documents a free-account limit of 600 requests per 30 minutes across devices and applications. Other WebDAV hosts use a local budget of 240 requests per device and notebook per 30 minutes.
+- A 429 or 503 response, or a 403 with `Retry-After`, pauses sync. Notdown uses the server’s delay when provided and otherwise waits 30 minutes. Saved waits survive upgrades and restarts. A 401 or a 403 without a retry instruction requires **Sign in again**.
 - When the local request budget is exhausted, the panel shows **Waiting to resume**, the next automatic attempt time and a countdown. **Sync now** becomes available when the wait expires. Saved request counts also recover the deadline from older connections after a restart. A blocked attempt retains the previous progress counters. Acknowledged resources and pending uploads remain saved, and foreground sync continues after the wait.
+- During downloads, the device saves its position at each page boundary and after groups of eight attachment records. It compares attachment bytes directly under the vault lock. After a restart it reuses any matching files written since the last checkpoint. The cumulative counts reflect confirmed index records and survive a restart.
 - Sync speed depends on the user's actual broadband/mobile network, Nut Cloud circuit, request limit and file size. This time we did not measure the actual Nut Cloud speed, nor did we verify whether a proxy is required.
 
 <a id="存储与并发约定"></a>
 
 ## Storage and concurrency contract
 
+- When a WebDAV `HEAD` response omits or misreports the size of an existing object, Notdown reads the object within the expected size limit and verifies its SHA-256 checksum before reusing it.
 - Each vault uses an independent remote folder to save the Notdown synchronization protocol data; instead of handing over the active local `metadata.json` to the network disk client for overwriting.
 - The indexing of the compression version, the unchanging submission and content address attachments, and the non-listing of the user's entire networking disk are used to index the incremental record simultaneously, so that it does not depend on more than one user.750 The following is a list ofWebDAV The directory responds.
 - The connection check checks authentication, read-write, strong version mark, and `If-Match` in a separate random temporary subdirectory, and only cleans the subdirectory created by this check. Services that do not support conditional writing will not be downgraded to unconditional coverage.

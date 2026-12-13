@@ -80,8 +80,4 @@ MyBase 默认监听 `http://127.0.0.1:8080`；当前笔记应用没有探测或�
 4. 设计单一写入归属和 UUID↔LQ 注册映射，再引入 `.mybase` 投影导入；不允许两个独立可写副本互相覆盖。
 5. MyBase 现有实体 PUT/PATCH 没有 revision/ETag 乐观锁，不能直接作为多端合并协议。页面同步和冲突分支由笔记存储层处理。
 
-MyBase 项目当前未发现 MCP 服务。笔记应用提供独立的 `server/mcp.ts`，使用 [官方 TypeScript SDK v1](https://ts.sdk.modelcontextprotocol.io/) 的 stdio transport；直接运行 `node --import tsx server/mcp.ts`，由 MCP 客户端管理进程。stdout 仅为协议消息，错误日志写 stderr。
-
-先启动本应用页面 API。MCP 默认转发到 `http://127.0.0.1:4318`，可用 `NOTE_API_URL` 指定其他本机端口；仅接受 loopback HTTP(S) origin，禁止远程主机、凭据、路径和重定向。它不启动 API，也不直接读写 MyBase。
-
-工具为 `list_pages`（不含正文的元数据）、`read_page`、`create_page`、`update_page`。更新要求携带读取得到的 `baseRevision`；冲突返回 MCP `isError: true`、HTTP 状态 409、`conflictId`、`current`、`proposed`。草稿由页面 API 留在冲突分支，不自动重试、不隐式合并。客户端需要明确审阅合并；网络失败时写入结果可能未知，必须先读取确认，避免重复创建。
+Notdown 的[本机助手集成](../features/AGENT-ACCESS.zh-CN.md)读写所选的 Notdown 知识库。MyBase 导出使用本文介绍的独立集成。

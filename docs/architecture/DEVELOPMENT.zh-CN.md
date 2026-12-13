@@ -154,7 +154,7 @@ npm run test:mobile
 | --- | --- |
 | Block Explorer | 侧栏入口或开发服务的 `/block-catalog.html`；查看内容对象、方言、语法示例和扩展来源。 |
 | Markdown Lab | `/markdown-lab.html`；对照源码和不同渲染器的 HTML 输出，独立于知识库自动保存。外部依赖见 [Lab 指南](../features/MARKDOWN-LAB.zh-CN.md)。 |
-| MCP | 先启动本地 API，再在仓库目录运行 `npm run mcp`。stdio 桥默认使用 `NOTE_API_URL=http://127.0.0.1:4318`；写入必须携带读取时的 revision，见 [API](../reference/API.zh-CN.md)。 |
+| MCP | 可用[桌面配对或开发桥接](../features/AGENT-ACCESS.zh-CN.md)。开发桥接默认使用 `NOTE_API_URL=http://127.0.0.1:4318`，需要先启动本机 API。 |
 | MyBase | 导出当前页面元数据，使用稳定 UUID 和真实数据类型；不自动写入主库，见[集成契约](../reference/MYBASE.zh-CN.md)。 |
 
 可选 AI、转写和预览服务的配置保存在知识库 `.notdown/` 下，不写入页面 Markdown。调用生成或转写动作时，相应文字或音频会发送给配置的服务。

@@ -4,13 +4,14 @@ import { encodeCodeCaption } from "../document/code-caption";
 import { objectTags } from "../document/object-model";
 import { localObjectPlugins } from "./presets";
 import { officialNotionObject } from "../document/notion-official-blocks";
-import { notionElement, notionV2BlockMarkdown } from "../document/notion-v2";
+import { isNotionListSource, notionElement, notionV2BlockMarkdown } from "../document/notion-v2";
 import { canonicalNotionBlock } from "../document/canonical-notion";
 import { installNotionRichText } from "../document/notion-rich-text";
 import { isListItem } from "../document/list-items";
 import { normalizeExampleNumbering } from "../document/example-numbering";
 import { readObjectBlock, writeObjectBlock } from "../document/object-codec";
-import { installAdvancedRules, listMarker } from "./advanced";
+import { installAdvancedRules } from "./advanced";
+import { markdownList, preferredNotdownMarkdown, separateMarkdownList, type WriteSiblings } from "./notdown-writing";
 import { installReferenceOptions } from "./reference-options";
 import { installDocumentOptions } from "./document-options";
 import { installLatexMacros } from "./latex-macros";
@@ -470,6 +471,24 @@ function parser(config: SyntaxConfig): MarkdownIt {
         );
       const first = at(start).trim(),
         tag = openingTag(first);
+      if (config.variant === "notdown" && config.notionVersion !== "v2" && (state.blkIndent > 0 || state.parentType === "blockquote") && isNotionListSource(first)) {
+        // A closing tag in a following sibling cannot close a list child's
+        // malformed input. Restrict the embedded reader to this indentation.
+        let limit = start + 1;
+        while (limit < end && (state.isEmpty(limit) || state.sCount[limit] >= state.blkIndent)) limit++;
+        const raw = state.getLines(start, limit, state.blkIndent, false).trimStart();
+        const element = notionElement(raw);
+        if (!element || raw.slice(element.to).split("\n", 1)[0].trim()) return false;
+        if (silent) return true;
+        const source = raw.slice(0, element.to), finish = start + source.split("\n").length;
+        const block = parseNative(source, { ...config, notionVersion: "v2" }, (state.env.nativeDepth || 0) + 1, state.env).firstChild!;
+        const token = state.push("source_node", "", 0);
+        token.block = true;
+        token.map = [start, finish];
+        token.meta = { node: block };
+        state.line = finish;
+        return true;
+      }
       if (!tag || !tags.has(tag.tag)) return false;
       const requirement = ({ columns: "notion_columns", column: "notion_columns", callout: "notion_callouts", details: "notion_toggles", table: "notion_tables", table_of_contents: "notion_toc", page: "notion_pages", "page-link": "notion_pages", database: "notion_databases", audio: "notion_media", video: "notion_media", file: "notion_media", pdf: "notion_media", synced_block: "notion_synced", synced_block_reference: "notion_synced" } as Record<string,string>)[tag.tag];
       if (!requirement || !enabled(config, requirement)) return false;
@@ -666,7 +685,20 @@ export function parseNative(
   depth = 0,
   context: Record<string, unknown> = {},
 ): PMNode {
-  const doc = parseNativeDocument(source, config, depth, context);
+  const bom = depth === 0 && source.startsWith("\uFEFF");
+  let doc = parseNativeDocument(bom ? source.slice(1) : source, config, depth, context);
+  if (bom) {
+    // Keep the file signature outside editable text, including when the first
+    // paragraph is inserted or deleted. Source positions still address the file.
+    const offsetRanges = (node: PMNode): PMNode => {
+      if (node.isText) return node;
+      const attrs = { ...node.attrs };
+      if (typeof attrs.sourceStart === "number") attrs.sourceStart++;
+      if (typeof attrs.sourceEnd === "number") attrs.sourceEnd++;
+      return node.type.create(attrs, node.children.map(offsetRanges), node.marks);
+    };
+    doc = doc.type.create({ ...doc.attrs, source, sourcePrefix: "\uFEFF" }, doc.children.map(offsetRanges));
+  }
   return depth === 0 ? normalizeExampleNumbering(doc) : doc;
 }
 
@@ -815,15 +847,15 @@ function parseMarkdownNative(source: string, config: SyntaxConfig, depth: number
   }
   let doc = parseEditorMarkdown(source, tableNodes(projected, config, source));
   if (config.variant === "gfm") doc = doc.type.create({ ...doc.attrs, sourceSyntax: config }, doc.content);
-  return config.variant === "typora" && depth === 0 ? editableBlankParagraphs(doc) : doc;
+  return depth === 0 && !usesNotionSyntax(config) ? editableBlankParagraphs(doc, config.variant !== "typora") : doc;
 }
-function writeBlock(node: PMNode, config: SyntaxConfig): string {
+function writeBlock(node: PMNode, config: SyntaxConfig, writeListChildren?: WriteSiblings): string {
   const attrs = { ...node.attrs.markdownAttrs };
   if (attrs.generated) {
     delete attrs.id;
     delete attrs.generated;
   }
-  const written = writeBlockBody(node, config);
+  const written = writeBlockBody(node, config, writeListChildren);
   if (
     isEditorKind(node, "heading") &&
     attrs.id &&
@@ -846,7 +878,7 @@ function writeBlock(node: PMNode, config: SyntaxConfig): string {
     ? written + writeAttributes(attrs)
     : written;
 }
-function writeBlockBody(node: PMNode, config: SyntaxConfig): string {
+function writeBlockBody(node: PMNode, config: SyntaxConfig, writeListChildren?: WriteSiblings): string {
   if (config.variant === "notdown") node = canonicalNotionBlock(node);
   const object = writeObjectBlock(node, child => writeBlock(child, config));
   if (object !== undefined) return object;
@@ -865,6 +897,9 @@ function writeBlockBody(node: PMNode, config: SyntaxConfig): string {
         {
           mmdAttributes: enabled(config, "mmd_link_attributes"),
           htmlMarksFirst: config.variant === "notdown",
+          notionV2: config.variant === "notdown" && config.notionVersion === "v2",
+          notionMarkdownMarks: true,
+          markdownHardBreaks: config.variant === "notdown" && (config.notionVersion === "v2" || enabled(config, "escaped_line_breaks")),
           literalExtensions:
             enabled(config, "critic_markup") ||
             enabled(config, "highlight") ||
@@ -946,37 +981,7 @@ function writeBlockBody(node: PMNode, config: SyntaxConfig): string {
       return "#".repeat(node.attrs.level) + " " + inline(node);
     case "bullet_list":
     case "ordered_list":
-      return kids
-        .map((item, index) => {
-          const marker =
-            isEditorKind(node, "ordered_list")
-              ? listMarker(Number(node.attrs.order) + index, node.attrs.markerStyle, node.attrs.markerDelimiter) +
-                (["Alpha", "Roman"].includes(node.attrs.markerStyle) && node.attrs.markerDelimiter === "." ? "  " : " ")
-              : "- ";
-          const check =
-            item.attrs.checked === null
-              ? ""
-              : item.attrs.checked
-                ? "[x] "
-                : "[ ] ";
-          const parts = children(item);
-          let text =
-            isEditorKind(parts[0], "paragraph")
-              ? inline(parts[0])
-              : writeBlock(parts[0], config);
-          for (const child of parts.slice(1))
-            text +=
-              (["bullet_list", "ordered_list"].includes(editorKind(child))
-                ? "\n"
-                : "\n\n") + writeBlock(child, config);
-          return (check + text)
-            .split("\n")
-            .map((line, i) =>
-              i ? " ".repeat(marker.length) + line : marker + line,
-            )
-            .join("\n");
-        })
-        .join(config.variant === "gfm" && node.attrs.tight === false ? "\n\n" : "\n");
+      return markdownList(node, config, inline, child => writeBlock(child, config), writeListChildren);
     case "blockquote":
       return blocks(kids)
         .split("\n")
@@ -1037,14 +1042,54 @@ function writeBlockBody(node: PMNode, config: SyntaxConfig): string {
       return notionBlockMarkdown(node);
   }
 }
+function notdownWriter(config: SyntaxConfig): {
+  write: (node: PMNode) => string;
+  tagged: (node: PMNode) => string;
+  boundary: (node: PMNode, source: string, previous: string, nextOriginal?: string) => string;
+} {
+  const parse = (source: string) => parseNative(source, config);
+  const markdown = (node: PMNode) => writeBlock(node, config, writeSiblings);
+  const fallback = (node: PMNode) => writeNotdownBlock(node, config, write);
+  const written = new WeakMap<PMNode, string>();
+  let v2: ReturnType<typeof notdownWriter> | undefined;
+  const tagged = (node: PMNode): string => {
+    if (config.notionVersion === "v2") return notionV2BlockMarkdown(node, fallback, true, parse, write, writeSiblings);
+    v2 ??= notdownWriter({ ...config, notionVersion: "v2" });
+    return v2.tagged(node);
+  };
+  const boundary = (node: PMNode, source: string, previous: string, nextOriginal = "") =>
+    separateMarkdownList(node, source, previous, nextOriginal, parse,
+      () => tagged(node.type.create({ ...node.attrs, nfmAttrs: { ...node.attrs.nfmAttrs, start: String(node.attrs.order) } }, node.content)),
+      config.notionVersion === "v2" ? undefined : () => fallback(node));
+  const writeSiblings = (nodes: readonly PMNode[]): string[] => {
+    const sources: string[] = [];
+    for (const node of nodes) sources.push(boundary(node, write(node), sources.at(-1) ?? ""));
+    return sources;
+  };
+  const write = (node: PMNode): string => {
+    const cached = written.get(node);
+    if (cached !== undefined) return cached;
+    const explicitList = (isEditorKind(node, "ordered_list") || isEditorKind(node, "bullet_list")) &&
+      (isNotionListSource(node.attrs.source || "") || Object.keys(node.attrs.nfmAttrs).length > 0);
+    const source = preferredNotdownMarkdown(node, config, markdown, writeSiblings, parse) ??
+      (config.notionVersion === "v2" || explicitList ? tagged(node) : fallback(node));
+    written.set(node, source);
+    return source;
+  };
+  return { write, tagged, boundary };
+}
+
 export function serializeNative(doc: PMNode, config: SyntaxConfig): string {
   if (config.variant !== "notdown") doc.descendants(node => {
     if (localObjectPlugins[editorKind(node)] && !officialNotionObject(node) || hasSupplementalAttributes(node, config.notionVersion === "v2") || config.variant === "notion-markdown" &&
         (needsMarkdownTable(node) || isEditorKind(node, "code_block") && node.attrs.markdownAttrs?.caption !== undefined))
       throw new Error("Supplemental Notion content can only be written in the Notdown variant. Preserve the original source or switch variants.");
   });
-  if (usesNotionSyntax(config) && config.notionVersion === "v2") return serializeEditorMarkdown(doc, node => notionV2BlockMarkdown(node, child => config.variant === "notdown" ? writeNotdownBlock(child, config) : notionBlockMarkdown(child), config.variant === "notdown", source => parseNative(source, config)));
-  if (config.variant === "notdown") return serializeEditorMarkdown(doc, node => writeNotdownBlock(node, config));
+  if (config.variant === "notdown") {
+    const { write, boundary } = notdownWriter(config);
+    return serializeEditorMarkdown(doc, write, boundary);
+  }
+  if (usesNotionSyntax(config) && config.notionVersion === "v2") return serializeEditorMarkdown(doc, node => notionV2BlockMarkdown(node, notionBlockMarkdown, false, source => parseNative(source, config)));
   return usesNotionSyntax(config)
     ? serializeNotionMarkdown(doc)
     : serializeEditorMarkdown(doc, (node) => writeBlock(node, config));
@@ -1098,7 +1143,9 @@ function notdownExtensions(source: string, config: SyntaxConfig, depth: number, 
           const attributedCode = isEditorKind(node, "code_block") && Object.keys(node.attrs.markdownAttrs || {}).length;
           const attributedHeading = isEditorKind(node, "heading") && /\{(?:[#.]|[^{}]*=[^"'])|\[[^\]]+\]/.test(first);
           const spacedList = ["ordered_list", "bullet_list"].includes(editorKind(node)) && /\n {2,}\S/.test(raw);
-          if (!fancy && !attributedCode && !attributedHeading && !spacedList) {
+          const markedQuote = isEditorKind(node, "blockquote") && !/^\t/m.test(raw) &&
+            (/^ {0,3}>[ \t]*$/m.test(raw) || /^ {0,3}>[ \t]*<(?:ul|ol|todo)(?:\s|\/?>)/m.test(raw));
+          if (!fancy && !attributedCode && !attributedHeading && !spacedList && !markedQuote) {
             // Notdown normally keeps each physical line as a separate block.
             // Only join the lines occupied by a parsed multiline inline note;
             // code spans, escaped syntax and unrelated neighboring lines stay put.
@@ -1147,7 +1194,7 @@ function notdownExtensions(source: string, config: SyntaxConfig, depth: number, 
   };
 }
 
-function writeNotdownBlock(node: PMNode, config: SyntaxConfig): string {
+function writeNotdownBlock(node: PMNode, config: SyntaxConfig, write: (child: PMNode) => string): string {
   node = canonicalNotionBlock(node);
   if (isEditorKind(node, "executable_chunk")) return rChunkMarkdown(node);
   if (needsMarkdownTable(node)) {
@@ -1155,7 +1202,6 @@ function writeNotdownBlock(node: PMNode, config: SyntaxConfig): string {
     if (!enabled(config, "grid_tables")) throw new Error("Enable grid_tables to write table spans or captions using Pandoc syntax.");
     return writeBlock(node.type.create({ ...node.attrs, syntaxForm: "grid" }, node.content), config);
   }
-  const write = (child: PMNode) => writeNotdownBlock(child, config);
   const inline = (child: PMNode) => inlineMarkdown(child, false, true, true, true, false, { literalExtensions: true, htmlMarksFirst: true, notionBreaks: true });
   const markdown = ["definition_list", "definition_list_item", "definition_term", "definition_description", "footnote", "line_block", "fenced_div", "example_list", "syntax_block", "html_block"];
   if (markdown.includes(editorKind(node))

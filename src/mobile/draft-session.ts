@@ -39,6 +39,7 @@ export class MobileDraftSession {
   save(): Promise<boolean> {
     if (this.pending) return this.pending;
     if (this.failure) return Promise.resolve(false);
+    if (!this.dirty) return Promise.resolve(true);
     this.pending = this.drain().finally(() => { this.pending = undefined; this.notify(); });
     this.notify(); return this.pending;
   }
@@ -46,8 +47,9 @@ export class MobileDraftSession {
     while (this.dirty) {
       const generation = this.generation, proposed = structuredClone(this.draft);
       try {
+        const writeProperties = proposed.dataSourceId || JSON.stringify(proposed.properties) !== JSON.stringify(this.base.properties);
         const saved = await this.write(proposed.id, { title: proposed.title, body: proposed.body,
-          syntax: proposed.syntax ?? null, bodyFormat: proposed.bodyFormat, ...(proposed.dataSourceId ? { properties: proposed.properties } : {}) }, this.base.revision, this.schemaRevision);
+          syntax: proposed.syntax ?? null, bodyFormat: proposed.bodyFormat, ...(writeProperties ? { properties: proposed.properties } : {}) }, this.base.revision, this.schemaRevision);
         this.base = saved;
         if (generation === this.generation) {
           this.draft = structuredClone(saved); this.dirty = false; this.recovered = false;

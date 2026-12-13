@@ -3,14 +3,19 @@ import { hashBytes } from "../vault/crypto";
 export type SyncKind = "page" | "metadata" | "person" | "asset";
 export type SyncItem = { key: string; kind: SyncKind; value: Record<string, any> | null };
 export type RemoteItem = { item: SyncItem; version: number };
+export type PageSyncStatus = { id: string; revision: string; state: "pending" | "synced" | "conflict" };
 export type SyncMutation = { item: SyncItem; expectedVersion: number };
 export type SyncApply = { item: SyncItem; expectedRevision: string };
 export type SyncBatch = { id: string; mutations: SyncMutation[] };
 export type SyncPushResult = { accepted: true; items: RemoteItem[] } | { accepted: false; items: RemoteItem[] };
 export type TransferProgress = (completed: number, total: number) => void;
+/** Counts unique cloud records, including deletion records, at a saved pull cursor. */
+export type CloudRecordProgress = { checked: number; total: number; attachmentsChecked: number; attachmentsTotal: number };
 export interface SyncRemote {
   maxBatchItems?: number;
-  pull(cursor: number, notify?: TransferProgress): Promise<{ cursor: number; items: RemoteItem[]; more: boolean }>;
+  // An indexed page contains unique keys ordered by version. Each item version is a valid prefix cursor.
+  pull(cursor: number, notify?: (completed: number, total: number, index?: CloudRecordProgress) => void):
+    Promise<{ cursor: number; items: RemoteItem[]; more: boolean; indexProgress?: CloudRecordProgress }>;
   push(batch: SyncBatch): Promise<SyncPushResult>;
   upload(hash: string, bytes: Uint8Array, notify?: TransferProgress): Promise<void>;
   download(hash: string, notify?: TransferProgress): Promise<Uint8Array>;
@@ -22,7 +27,7 @@ export type SyncConflict = {
 export type SyncState = {
   version: 1; binding: string; deviceId: string; cursor: number;
   bases: Record<string, RemoteItem>; conflicts: Record<string, string>;
-  pending?: SyncBatch; lastSyncedAt?: string;
+  pending?: SyncBatch; lastSyncedAt?: string; cloudCheckpoint?: CloudRecordProgress;
 };
 export interface SyncStore {
   readState(): Promise<SyncState | null>;

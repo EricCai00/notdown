@@ -1,4 +1,5 @@
 import { api } from "../../shared/types";
+import { pageSnapshotHeader } from "../../shared/page-snapshot";
 import { externalIdentity, externalKey, type ExternalKind, type ExternalLibrary } from "./external-entity";
 
 let library: ExternalLibrary = { revision: "", entities: [], warnings: [] };
@@ -14,10 +15,11 @@ export function setExternalLibrary(next: ExternalLibrary) {
   byKey = new Map(next.entities.map(entity => [entity.key, entity]));
   document.dispatchEvent(new Event(externalEntitiesChanged));
 }
-export function refreshExternalEntities() {
+export function refreshExternalEntities(snapshot?: string) {
   if (loading) return loading;
   const started = epoch;
-  loading = api<ExternalLibrary>("/external-entities").then(next => { if (started === epoch) setExternalLibrary(next); }).finally(() => { loading = undefined; });
+  loading = api<ExternalLibrary>("/external-entities", snapshot ? { headers: { [pageSnapshotHeader]: snapshot } } : undefined)
+    .then(next => { if (started === epoch) setExternalLibrary(next); }).finally(() => { loading = undefined; });
   return loading;
 }
 export function resolveExternal(value: unknown, kind?: ExternalKind) {

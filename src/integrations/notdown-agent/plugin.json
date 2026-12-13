@@ -1,0 +1,17 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "notdown",
+  "version": "0.1.1",
+  "description": "Search, read and edit Markdown in paired Notdown desktop vaults.",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Notdown",
+        "logo": "./assets/notdown-icon.png",
+        "composerIcon": "./assets/notdown-icon.png",
+        "shortDescription": "Work with local Notdown notes",
+        "category": "Productivity"
+      }
+    }
+  }
+}

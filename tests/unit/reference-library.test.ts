@@ -18,6 +18,15 @@ test("ordinary URLs never become unknown entities; semantic references keep ever
   assert.equal(internalLibrary([page("source", "Source", body)]).entries.length, 0);
 });
 
+test("imported Notion hyperlinks share source identities without duplicate local entries or merged mentions", () => {
+  const url = `/p/${remote.replaceAll("-", "")}?pvs=25`;
+  const body = `<mention url="https://www.notion.so/${remote}">Mention</mention>[Styled **page**](${url})\n\n[Again](${url})`;
+  const note = page("imported", "Imported", body, { notionImport: { pageId: remote } });
+  const found = pageExternalReferences(note).observations;
+  assert.deepEqual(found.map(ref => [ref.label, ref.occurrence]), [["Mention", 0], ["Styled page", 1], ["Again", 2]]);
+  assert.deepEqual(internalLibrary([note]).entries, []);
+});
+
 test("local link status checks pages, locations, trash and duplicates without scanning code or assets", () => {
   const source = page("source", "Source", `[[Missing]] [[destination]] [[destination#Details]] [[destination#Absent]] [[trashed]] [[Duplicate]]\n\n[Styled **missing** link](Missing.md)\n\n[Asset](/assets/missing.pdf) [Web](https://example.test/missing)\n\n\`\`\`md\n[[Example]]\n\`\`\``);
   const result = internalLibrary([source, page("destination", "Destination", "## Details\n\nBody"), page("trashed", "Deleted", "", { trashed: true }), page("d1", "Duplicate", ""), page("d2", "Duplicate", "")]);

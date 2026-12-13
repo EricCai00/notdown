@@ -66,6 +66,30 @@ function fixture(calls: { url: string; method: string; body?: any }[] = [], opti
 const input = { token: "test-token-not-persisted", pageId: database, includeChildren: false };
 const wait = async () => {};
 
+test("Place imports preserve null, structured values and unknown keys as typed read-only snapshots", async t => {
+  const base = fixture();
+  const place = { name: "Library", address: "Main Street", latitude: 0, longitude: 0, future: { retained: true } };
+  const plan = await prepareNotionImport(input, { wait, fetch: async (input, init) => {
+    const response = await base(input, init), value = await response.json();
+    if (value.object === "data_source") value.properties.Place = { id: "place", type: "place", place: {} };
+    const add = (record: any) => { if (record.object === "page") record.properties.Place = { id: "place", type: "place", place: record.id === first ? null : place }; };
+    add(value); value.results?.forEach(add);
+    return Response.json(value, { status: response.status });
+  } });
+  const source = Object.values(plan.databaseResources!.dataSources)[0];
+  const field = source.properties.find(field => field.name === "Place")!;
+  assert.equal(field.type, "place"); assert.equal(field.readOnly, true);
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "notdown-place-import-"));
+  t.after(async () => { assert.equal(path.dirname(root), path.resolve(os.tmpdir())); await fs.rm(root, { recursive: true, force: true }); });
+  const vault = createVault(root); await vault.importBatch(plan);
+  const snapshot = await createVault(root).databases.get(Object.keys(plan.databaseResources!.databases)[0]);
+  assert.equal(snapshot.pages.find(page => page.title === "First record")!.properties[field.key], null);
+  const page = snapshot.pages.find(page => page.title === "Second record")!;
+  assert.deepEqual(page.properties[field.key], place);
+  await assert.rejects(vault.databases.updateCell(source.id, page.id, { propertyId: field.id, value: null, baseRevision: page.revision, schemaRevision: snapshot.dataSources[0].revision }), /read-only/);
+  assert.ok((await vault.importBatch(plan)).alreadyImported);
+});
+
 test("default view names survive the complete import and reload; explicit names and source definitions are preserved", async t => {
   const views = [
     { id: view, type: "table", name: "Untitled" },

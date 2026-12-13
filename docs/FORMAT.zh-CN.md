@@ -2,6 +2,8 @@
 
 [English](FORMAT.md) · **简体中文**
 
+Notdown 方言在新建和编辑内容时采用的规则见[新输入的写法](reference/NOTDOWN-SUPERSET.zh-CN.md#新输入的写法)。普通页面和从 Notion 导入的页面都遵循该规则。
+
 2026-10-27 官方载体收敛：Notdown 新建和编辑的 Web embed/书签使用官方 source 与题注正文；Tabs 标题写正文，活动页签不写入；会议标题、笔记、转录使用官方分区，音频/语言统一放现有 meeting-config；有效旧列宽统一为 ratio 百分比，能无损核验的日期时间统一为官方分列。折叠 open 不再作为正文状态写入。未知原文保持可恢复；本次用户明确授权迁移 Default 与 Notion test，其他库不自动迁移。保留项目及无法用官方形式表达的原因见[自定义扩展说明](reference/NOTDOWN-EXTENSIONS.zh-CN.md)，本修订覆盖下文相冲突的历史写法。
 
 ## Notion Markdown 版本

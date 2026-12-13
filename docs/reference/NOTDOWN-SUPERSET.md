@@ -10,6 +10,20 @@
 
 2026-09-22. Notdown is the project's own Markdown dialect, reusing a single ProseMirror document with existing codec; not Notion, Siyuan or other upstream full fork.
 
+## Writing new content
+
+On pages with `syntax.variant: notdown`, the block editor prefers CommonMark, then an enabled Markdown extension, then the Notion representation needed to recover the same content. This applies to ordinary new pages and Notion v2 imports. An explicit command for an object such as a page mention or an icon-bearing Callout retains that object's meaning.
+
+| Content | Preferred source and when extra syntax is needed |
+| --- | --- |
+| Text, headings, emphasis, code, dividers and ordinary links | Use paragraphs, ATX headings, Markdown delimiters, code spans or fences, `---` and `[label](url)`. A literal code sample keeps its contents. Ambiguous inline delimiters can require a tag to keep the exact marked characters. |
+| Lists, tasks and quotes | Use `-`, decimal markers, `- [ ]` / `- [x]` and `>`. Indent children to the width of the parent's list marker. Separate quoted paragraphs with a blank line marked `>`. Nested lists, including nested tasks, can use Markdown at every level. An explicit restart, block color, significant edge whitespace or an unrepresentable child can require a richer form. |
+| Line breaks, images and tables | Prefer a Markdown hard break, image syntax and a pipe table when the page can reopen the same breaks, image and header cells. Captions, cell spans, column settings, rich captions and unknown attributes must survive any change of spelling. |
+| Features provided by other Markdown dialects | Use their existing syntax, including footnotes, definition lists, math, alerts, table-of-contents directives and executable fences. Their extension switches apply. A note with a custom icon and a typed alert have different properties. |
+| Notion objects and local additions | Keep the supported representation for columns, toggles, synced blocks, page ownership, mentions, media, block colors and other properties that the simpler spelling would lose. See the [Notion format reference](NOTION-MCP-SYNTAX.md). |
+
+Opening a note or editing a different top-level block reuses its original source. Entering source directly keeps the spelling the author typed. Ordinary Notdown pages also recognize explicit Notion task and list tags as editable lists. When a changed structure has several possible spellings, the writer checks the candidate against the page's own parser, including list order, checkbox states, inline marks, cell headers and unknown properties.
+
 <a id="已接通的内容"></a>
 
 ## Integrated content

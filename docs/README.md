@@ -58,6 +58,7 @@ Start with the project README ([English](../README.md) / [简体中文](../READM
 - [Local synced blocks](features/SYNCED-BLOCKS.md)
 
 - [AI block configuration and generation](features/AI-BLOCKS.md)
+- [Connect local AI assistants to a desktop vault](features/AGENT-ACCESS.md)
 
 - [Quarto dialect and multilingual notebooks](features/QUARTO.md), [Quarto integration validation (2026-09-25)](verification/QUARTO-2026-09-25.md)
 - [2026-09-25 executable block and inline language selection](verification/EXECUTABLE-LANGUAGE-2026-09-25.md)

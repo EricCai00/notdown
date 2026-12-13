@@ -2,6 +2,14 @@ import { test, expect, type Page, type Locator } from "@playwright/test";
 import { promises as fs } from "node:fs";
 import { zipSync, unzipSync } from "fflate";
 
+test("mobile uses Google Noto on first launch and restores a saved emoji style", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.locator("body")).toHaveCSS("font-family", /Notdown Noto Emoji/);
+  await page.evaluate(() => localStorage.setItem("notdown-emoji-style", "openmoji"));
+  await page.reload();
+  await expect(page.locator("body")).toHaveCSS("font-family", /Notdown OpenMoji/);
+});
+
 test("mobile wiki conversion, page views, reload and Undo keep Home content", async ({ page }, info) => {
   await start(page); await create(page, "Mobile wiki");
   await page.locator(".pm-document").fill("Mobile Home content");
@@ -45,7 +53,9 @@ test("mobile external references use English inert labels and preserve original 
 async function start(page: Page, fixture = "") {
   await page.goto("/"); await expect(page.locator("#mobile-app")).toHaveAttribute("data-ready", "true");
   if (await page.locator(".mobile-sync-dialog[open]").isVisible()) {
-    const cloud = await (await page.request.post("/__mobile-test/notebook" + fixture)).json();
+    const response = await page.request.post("/__mobile-test/notebook" + fixture);
+    expect(response.ok(), await response.text()).toBe(true);
+    const cloud = await response.json();
     const settings = page.getByRole("region", { name: "Cloud sync", exact: true });
     await settings.getByLabel("WebDAV server URL").fill(cloud.url);
     await settings.getByLabel("Remote notebook folder").fill(cloud.folder);
@@ -68,6 +78,127 @@ async function create(page: Page, title: string) {
   await page.getByRole("textbox", { name: "Page title", exact: true }).fill(title);
 }
 async function saved(page: Page) { await expect(page.locator("#mobile-save-state")).toHaveText("Saved on this device"); }
+
+test("mobile title Enter splits into the first body row and focuses its start", async ({ page }) => {
+  await start(page); await create(page, "MobileTitle");
+  const title = page.locator("#mobile-title"), editor = page.locator(".pm-document");
+  await editor.fill("Existing");
+  await title.focus();
+  await title.evaluate((field: HTMLInputElement) => field.setSelectionRange(6, 6));
+  await page.keyboard.press("Enter");
+  await expect(title).toHaveValue("Mobile");
+  await editor.evaluate(el => el.dispatchEvent(new InputEvent("beforeinput", { inputType: "deleteContentBackward", cancelable: true, bubbles: true })));
+  await expect(title).toBeFocused(); await expect(title).toHaveValue("MobileTitle");
+  expect(await title.evaluate((field: HTMLInputElement) => field.selectionStart)).toBe(6);
+  await expect(editor.locator(":scope > p")).toHaveText(["Existing"]);
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("New ");
+  await expect(editor.locator(":scope > p")).toHaveText(["New Title", "Existing"]);
+  await title.focus();
+  await title.evaluate((field: HTMLInputElement) => {
+    field.setSelectionRange(field.value.length, field.value.length);
+    field.dispatchEvent(new InputEvent("beforeinput", { inputType: "insertLineBreak", bubbles: true, cancelable: true }));
+  });
+  await expect(editor.locator(":scope > p")).toHaveText(["", "New Title", "Existing"]);
+  await saved(page);
+  await page.reload();
+  await expect(title).toHaveValue("Mobile");
+  await expect(editor.locator(":scope > p")).toHaveText(["", "New Title", "Existing"]);
+  await title.fill("Two words");
+  await title.evaluate((field: HTMLInputElement) => field.setSelectionRange(4, 4));
+  await page.keyboard.press("Enter");
+  await saved(page); await page.reload();
+  await expect(title).toHaveValue("Two ");
+  await editor.locator(":scope > p").first().click(); await page.keyboard.press("Home");
+  await page.keyboard.press("Backspace");
+  await expect(title).toHaveValue("Two words");
+  expect(await title.evaluate((field: HTMLInputElement) => field.selectionStart)).toBe(4);
+});
+
+test("mobile page covers use shared gallery paths, local files and image links", async ({ page }, info) => {
+  await start(page); await create(page, "Covered note");
+  const editor = page.locator(".pm-document");
+  await editor.fill("Keep this body");
+  await page.getByRole("button", { name: "Notebook options", exact: true }).click();
+  await page.getByRole("button", { name: "Page settings", exact: true }).click();
+  await page.getByRole("textbox", { name: "Page icon", exact: true }).fill("🌌");
+  await page.getByRole("button", { name: "Save properties", exact: true }).click();
+  const picker = page.getByRole("dialog", { name: "Choose page cover" });
+  const cover = page.getByRole("img", { name: "Page cover", exact: true });
+  const add = page.getByRole("button", { name: "Add cover", exact: true });
+  const change = page.getByRole("button", { name: "Change cover", exact: true });
+  await add.tap();
+  await picker.locator("[data-cover-asset]").first().tap();
+  await expect(picker).toBeHidden();
+  await expect(cover).toHaveAttribute("src", /^\/page-covers\//);
+  await expect.poll(() => cover.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
+  const emblem = page.locator(".mobile-page-icon");
+  await expect(emblem).toHaveText("🌌");
+  const banner = (await cover.boundingBox())!, toolbar = (await page.locator(".mobile-header").boundingBox())!;
+  const pageIcon = (await emblem.boundingBox())!;
+  expect(banner.y).toBe(toolbar.y);
+  expect(pageIcon.y).toBeLessThan(banner.y + banner.height);
+  expect(pageIcon.y + pageIcon.height).toBeGreaterThan(banner.y + banner.height);
+  await page.screenshot({ path: info.outputPath("mobile-page-cover.png") });
+
+  const pixel = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6VvAAAAAASUVORK5CYII=", "base64");
+  await change.tap();
+  await picker.getByRole("tab", { name: "Upload", exact: true }).tap();
+  await picker.getByLabel("Upload cover image").setInputFiles({ name: "cover.png", mimeType: "image/png", buffer: pixel });
+  await expect(picker).toBeHidden();
+  await expect(cover).toHaveAttribute("src", /^blob:/);
+  await saved(page);
+  await page.reload();
+  await expect(cover).toHaveAttribute("src", /^blob:/);
+  await expect.poll(() => cover.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(1);
+  await expect(editor).toHaveText("Keep this body");
+
+  const url = "https://fixture.invalid/cover.png";
+  await page.route(url, route => route.fulfill({ contentType: "image/png", body: pixel }));
+  await change.tap();
+  await picker.getByRole("tab", { name: "Link", exact: true }).tap();
+  await picker.locator("[name=cover]").fill(url);
+  await picker.getByRole("button", { name: "Save cover" }).tap();
+  await expect(cover).toHaveAttribute("src", url);
+  await change.tap();
+  await picker.getByRole("button", { name: "Remove", exact: true }).tap();
+  await expect(add).toBeVisible();
+  await saved(page);
+  await page.reload();
+  await expect(add).toBeVisible();
+  await expect(editor).toHaveText("Keep this body");
+});
+
+test("mobile parent link follows the hierarchy after search and saves pending edits", async ({ page }) => {
+  await start(page, "?tree=1");
+  const open = page.getByRole("button", { name: "Open pages", exact: true });
+  const title = page.getByRole("textbox", { name: "Page title", exact: true });
+  const parentLink = page.locator(".mobile-parent-link");
+  await open.tap();
+  await page.getByRole("searchbox", { name: "Search pages" }).fill("Grandchild");
+  await page.getByRole("button", { name: "Grandchild", exact: true }).tap();
+  await expect(title).toHaveValue("Grandchild");
+  await page.locator(".pm-document").fill("Edited before moving up");
+  await expect(parentLink).toHaveAccessibleName("Go to parent page: First child");
+  await parentLink.tap();
+  await expect(title).toHaveValue("First child");
+  await expect(parentLink).toHaveAccessibleName("Go to parent page: A first root");
+  await parentLink.tap();
+  await expect(title).toHaveValue("A first root");
+  await expect(parentLink).toBeHidden();
+  await open.tap();
+  await page.getByRole("searchbox", { name: "Search pages" }).fill("Grandchild");
+  await page.getByRole("button", { name: "Grandchild", exact: true }).tap();
+  await expect(page.locator(".pm-document")).toHaveText("Edited before moving up");
+});
+
+async function androidBack(page: Page) { await page.evaluate(() => window.dispatchEvent(new Event("notdown:back"))); }
+async function expandBranch(page: Page, name: string) {
+  const toggle = page.getByRole("button", { name: `Expand or collapse ${name}`, exact: true });
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+}
 async function choosePageView(page: Page, view: "document" | "source" | "outline" | "mindmap") {
   await expect(page.locator("#mobile-app")).toHaveAttribute("data-ready", "true");
   const menu = page.locator("#mobile-menu");
@@ -129,9 +260,14 @@ test("mobile page view menu preserves pending input without offering split", asy
 });
 
 test("mobile view menu preserves the current view and draft when saving conflicts", async ({ page, context }) => {
-  await start(page); await create(page, "View conflict"); await saved(page);
+  await start(page); await create(page, "Earlier page"); await create(page, "View conflict"); await saved(page);
   const second = await context.newPage(); await start(second);
   await context.setOffline(true);
+  for (const name of ["Earlier page", "View conflict"]) {
+    await second.getByRole("button", { name: "Open pages", exact: true }).click();
+    await second.getByRole("button", { name, exact: true }).click();
+    await expect(second.locator("#mobile-title")).toHaveValue(name);
+  }
   await page.bringToFront();
   await page.locator(".pm-document").fill("Other window saved text"); await saved(page);
   await second.bringToFront();
@@ -146,6 +282,16 @@ test("mobile view menu preserves the current view and draft when saving conflict
   await expect(second.locator("#mobile-workspace")).toHaveAttribute("data-mode", "document");
   await expect(second.locator(".pm-document")).toContainText("Keep this pending view draft");
   await expect(page.locator(".pm-document")).toContainText("Other window saved text");
+  for (const name of ["Vault", "Attachments", "Graph"]) {
+    await second.getByRole("button", { name: "Notebook options", exact: true }).click();
+    await second.getByRole("button", { name, exact: true }).click();
+    await expect(second.locator(".pm-document")).toContainText("Keep this pending view draft");
+    await expect(second.locator(".attachments-dialog, .mobile-library, .mobile-graph")).toHaveCount(0);
+  }
+  await androidBack(second);
+  await expect(second.locator("#mobile-title")).toHaveValue("View conflict");
+  await expect(second.locator("#mobile-recovery")).toBeVisible();
+  await expect(second.locator("#mobile-pages")).toBeHidden();
 });
 
 test("mobile switches cloud notebooks without signing in again and keeps independent offline copies", async ({ page }, info) => {
@@ -366,6 +512,11 @@ async function addDatabaseRow(page: Page, title: string) {
 test("mobile shared database layouts remain reachable and charts export files", async ({ page }, info) => {
   await start(page);
   await page.getByRole("button", { name: "Open pages", exact: true }).click();
+  const drawer = page.getByRole("dialog", { name: "Pages", exact: true });
+  await expect(drawer.getByRole("button", { name: "Databases", exact: true })).toHaveCount(0);
+  await expect(drawer.getByRole("button", { name: "New database", exact: true })).toHaveCount(0);
+  await drawer.getByRole("button", { name: "Close pages", exact: true }).click();
+  await page.getByRole("button", { name: "Notebook options", exact: true }).click();
   await page.getByRole("button", { name: "New database", exact: true }).click();
   await addDatabaseProperty(page, "Visit date", "date");
   await addDatabaseProperty(page, "Location", "place");
@@ -377,6 +528,14 @@ test("mobile shared database layouts remain reachable and charts export files", 
     await dialog.getByLabel("View name", { exact: true }).fill(`Phone ${type}`);
     await dialog.getByRole("button", { name: "Create view", exact: true }).click();
     await expect(page.locator(`.database-layout-${type.toLowerCase()}`)).toBeVisible();
+    if (type === "Timeline") {
+      await page.getByRole("button", { name: "No date (1)", exact: true }).tap();
+      const undated = page.getByRole("dialog", { name: "No date", exact: true });
+      await expect(undated).toContainText("Mobile record");
+      await undated.getByRole("searchbox").fill("not a record");
+      await expect(undated.locator(".database-timeline-undated-item")).toHaveCount(0);
+      await page.keyboard.press("Escape");
+    }
     if (type === "Chart") {
       await page.getByRole("button", { name: "Save chart as…", exact: true }).click();
       const download = page.waitForEvent("download");
@@ -388,6 +547,28 @@ test("mobile shared database layouts remain reachable and charts export files", 
   }
   await page.screenshot({ path: info.outputPath("mobile-dashboard.png") });
   await page.reload(); await expect(page.locator(".database-layout-dashboard")).toBeVisible();
+});
+
+test("mobile imported subitems expand with touch and undated children open without scheduling", async ({ page }) => {
+  await start(page, "?subitems");
+  await page.getByRole("button", { name: "Open pages", exact: true }).click();
+  await page.getByRole("button", { name: "Desktop subitems", exact: true }).click();
+  const toggle = page.getByRole("button", { name: "Expand sub-items: Parent task", exact: true });
+  await expect(toggle).toBeVisible();
+  await expect.poll(async () => (await toggle.boundingBox())?.width ?? 0).toBeGreaterThanOrEqual(44);
+  await toggle.tap();
+  await expect(page.locator('.database-table tr[data-subitem-depth="1"]').getByRole("textbox", { name: "Name: Undated child", exact: true })).toHaveValue("Undated child");
+  await page.getByRole("button", { name: "Collapse sub-items: Parent task", exact: true }).tap();
+  await expect(page.locator('.database-table tr[data-subitem-depth="1"]')).toHaveCount(0);
+  await page.getByRole("tab", { name: "Timeline", exact: true }).tap();
+  await page.getByRole("button", { name: "No date (1)", exact: true }).tap();
+  const menu = page.getByRole("dialog", { name: "No date", exact: true });
+  await menu.getByRole("searchbox").fill("Undated");
+  await menu.getByRole("button", { name: "Open Undated child", exact: true }).tap();
+  await expect(page.locator("#mobile-title")).toHaveValue("Undated child");
+  await expect(page.locator(".pm-document")).toContainText("Child body");
+  await page.getByRole("button", { name: "Back to database", exact: false }).click();
+  await expect(page.getByRole("button", { name: "No date (1)", exact: true })).toBeVisible();
 });
 
 test("mobile full-page databases create fields, records, saved views and edit record pages", async ({ page }, testInfo) => {
@@ -440,6 +621,9 @@ test("mobile full-page databases create fields, records, saved views and edit re
   await expect(page.getByRole("tab", { name: "Done tasks", exact: true })).toHaveAttribute("aria-selected", "true");
   await page.getByRole("button", { name: "Open pages", exact: true }).click();
   const rows = page.locator(".mobile-page-tree-row");
+  await expect(rows).toHaveCount(1);
+  await expandBranch(page, "Database parent");
+  await expandBranch(page, "Mobile tasks");
   await expect(rows).toHaveCount(3);
   await expect(rows.nth(1)).toHaveAttribute("data-depth", "1");
   await expect(rows.nth(2)).toHaveAttribute("data-depth", "2");
@@ -484,7 +668,7 @@ test("mobile inline databases edit in place, preserve source, open full pages an
 
 test("mobile database conflicts retain pending cells and block navigation", async ({ page, context }) => {
   await start(page);
-  await page.getByRole("button", { name: "Open pages", exact: true }).click();
+  await page.getByRole("button", { name: "Notebook options", exact: true }).click();
   await page.getByRole("button", { name: "New database", exact: true }).click();
   await addDatabaseProperty(page, "Note"); await addDatabaseRow(page, "Conflict row");
   const other = await context.newPage(); await other.goto("/");
@@ -558,10 +742,12 @@ test("first sync shows live resource and attachment progress, retains failure an
     await settings.getByRole("button", { name: "Enable sync" }).click();
     const progress = settings.locator("[data-sync-progress]");
     await expect(progress).toBeVisible();
-    await expect(progress.locator("[data-sync-stage]")).toContainText("1.0 MiB / 2.0 MiB (49%)");
+    await expect(progress.locator("[data-sync-stage]")).toHaveText("Downloading and saving cloud changes");
+    await expect(settings.locator("[data-sync-checkpoint]")).toHaveText("Cloud records checked 2/3 · Attachment records 0/1");
     await expect(progress.locator("[data-sync-counts]")).toContainText("Downloaded 2");
-    await expect(progress.locator("[data-sync-current]")).toHaveText("assets/progress.bin");
-    await expect(progress.getByRole("progressbar")).toHaveAttribute("value", "1048576");
+    await expect(progress.locator("[data-sync-current]")).toHaveText("assets/progress.bin · 1.0 MiB / 2.0 MiB");
+    await expect(progress.getByRole("progressbar")).toHaveAttribute("value", "2");
+    await expect(progress.getByRole("progressbar")).toHaveAttribute("max", "3");
     await expect(progress.locator("[data-sync-time]")).toContainText("Waiting for the current step", { timeout: 20000 });
     expect(await page.locator(".mobile-sync-dialog").evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
     await page.screenshot({ path: testInfo.outputPath("mobile-first-sync-progress.png"), fullPage: true });
@@ -571,12 +757,14 @@ test("first sync shows live resource and attachment progress, retains failure an
     await expect(settings.locator("[data-sync-feedback]")).toContainText("Cannot reach WebDAV");
     await expect(progress.locator("[data-sync-counts]")).toContainText("Downloaded 2");
     await page.unroute(pattern);
-    await settings.getByRole("button", { name: "Sync now", exact: true }).click();
+    await page.reload();
+    await expect(settings.locator("[data-sync-checkpoint]")).toHaveText("Cloud records checked 2/3 · Attachment records 0/1");
+    await expect(page.locator(".pm-document")).toContainText("Progress test note", { timeout: 25000 });
     await expect(page.locator(".mobile-sync-dialog[open]")).toHaveCount(0);
-    await expect(page.locator(".pm-document")).toContainText("Progress test note");
     await page.getByRole("button", { name: "Notebook options" }).click();
     await page.getByRole("button", { name: "Cloud sync", exact: true }).click();
     await expect(settings.locator("[data-sync-stage]")).toHaveText("Sync completed");
+    await expect(settings.locator("[data-sync-checkpoint]")).toHaveText("Cloud records checked 3/3 · Attachment records 1/1");
     await expect(settings.getByRole("progressbar")).toHaveAttribute("value", "1");
     await expect(settings.locator("[data-sync-counts]")).toContainText("Downloaded 1");
   } finally { release(); }
@@ -667,6 +855,103 @@ test("local image renders after reload while exported Markdown retains its relat
   expect(Object.keys(files).filter(key => key.startsWith("assets/"))).toHaveLength(1);
 });
 
+test("mobile Vault previews local images offline, saves pending input and keeps per-notebook preferences", async ({ page, context }, info) => {
+  await start(page, "?name=Gallery%20notebook"); await create(page, "Gallery image");
+  await page.locator(".pm-document").fill("Pending gallery content");
+  await page.getByRole("button", { name: "Insert image", exact: true }).click();
+  await page.locator("#mobile-image").setInputFiles({ name: "pixel.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6VvAAAAAASUVORK5CYII=", "base64") });
+  await saved(page);
+  await context.setOffline(true);
+  await page.getByRole("button", { name: "Notebook options", exact: true }).click();
+  await page.getByRole("button", { name: "Vault", exact: true }).click();
+  await expect(page.locator(".mobile-tools")).toBeHidden();
+  const card = page.locator(".mobile-library .gallery-card");
+  await expect(card).toContainText("Gallery image");
+  await expect.poll(() => card.locator("img").evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(1);
+  await page.getByLabel("Card preview", { exact: true }).selectOption("first-blocks");
+  await expect(card).toContainText("Pending gallery content");
+  await page.getByLabel("Search vault", { exact: true }).fill("no matching title");
+  await expect(card).toHaveCount(0);
+  await page.getByLabel("Search vault", { exact: true }).fill("Pending gallery content");
+  await expect(card).toHaveCount(1);
+  await page.screenshot({ path: info.outputPath("mobile-vault.png") });
+  await card.tap(); await expect(page.locator(".pm-document")).toContainText("Pending gallery content");
+  await context.setOffline(false);
+  await page.getByRole("button", { name: "Notebook options", exact: true }).click(); await page.getByRole("button", { name: "Vault", exact: true }).click();
+  await page.reload(); await expect(page.locator(".mobile-library")).toBeVisible();
+  await expect(page.getByLabel("Card preview", { exact: true })).toHaveValue("first-blocks");
+  await page.request.post("/__mobile-test/notebook?name=Separate%20gallery");
+  await page.getByRole("button", { name: "Switch notebook", exact: true }).click();
+  await page.getByRole("dialog", { name: "Switch notebook", exact: true }).getByRole("button", { name: /Separate gallery/ }).click();
+  await page.getByRole("button", { name: "Notebook options", exact: true }).click(); await page.getByRole("button", { name: "Vault", exact: true }).click();
+  await expect(page.getByLabel("Card preview", { exact: true })).toHaveValue("first-image");
+  await expect(page.locator(".mobile-library")).not.toContainText("Gallery image");
+});
+
+test("mobile attachments upload, preview, reuse, reference navigation and export use local files", async ({ page, context }, info) => {
+  await start(page); await create(page, "Attachment owner"); await page.locator(".pm-document").fill("Before attachment");
+  await context.setOffline(true);
+  await page.getByRole("button", { name: "Notebook options", exact: true }).click(); await page.getByRole("button", { name: "Attachments", exact: true }).click();
+  const dialog = page.locator(".attachments-dialog");
+  const chooser = page.waitForEvent("filechooser"); await dialog.getByRole("button", { name: "Upload files", exact: true }).tap();
+  const pixel = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6VvAAAAAASUVORK5CYII=", "base64");
+  await (await chooser).setFiles({ name: "reuse image.png", mimeType: "image/png", buffer: pixel });
+  await expect(dialog.locator(".attachment-row")).toContainText("reuse image.png");
+  await dialog.locator(".attachment-row").tap();
+  await expect.poll(() => dialog.locator(".attachment-preview > img").evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(1);
+  const download = page.waitForEvent("download"); await dialog.getByRole("link", { name: "Download", exact: true }).tap();
+  expect(await fs.readFile((await (await download).path())!)).toEqual(pixel);
+  await page.screenshot({ path: info.outputPath("mobile-attachments.png") });
+  await dialog.getByRole("button", { name: "Insert into page", exact: true }).tap();
+  await expect(dialog).toHaveCount(0); await expect(page.locator(".pm-document img")).toBeVisible(); await saved(page);
+  await page.getByRole("button", { name: "Notebook options", exact: true }).click(); await page.getByRole("button", { name: "Attachments", exact: true }).click();
+  await dialog.getByLabel("This page only", { exact: true }).check();
+  await expect(dialog.locator(".attachment-row")).toHaveCount(1); await dialog.locator(".attachment-row").tap();
+  await expect(dialog.locator(".attachment-references")).toContainText("Attachment owner");
+  await dialog.locator(".attachment-references button").tap();
+  await expect(page.locator("#mobile-title")).toHaveValue("Attachment owner");
+  const files = unzipSync(await exportZip(page));
+  const source = Buffer.from(files[Object.keys(files).find(key => key.startsWith("pages/") && key.endsWith(".md"))!]).toString();
+  expect(source).toContain("Before attachment"); expect(source).toMatch(/assets\//); expect(source).not.toContain("blob:");
+});
+
+test("mobile backlinks navigate saved references and Graph fills narrow screens with touch zoom", async ({ page, context }, info) => {
+  await start(page); await create(page, "Link target"); await page.locator(".pm-document").fill("Target body"); await saved(page);
+  const target = (await page.evaluate(() => location.hash)).slice("#page/".length);
+  await create(page, "Incoming link"); await choosePageView(page, "source");
+  await page.locator(".cm-content").fill(`[Link target](#page/${target})`);
+  await page.getByRole("button", { name: "Open pages", exact: true }).click(); await page.getByRole("button", { name: "Link target", exact: true }).click();
+  await expect(page.locator(".mobile-backlinks")).toContainText("Incoming link");
+  await expect.poll(() => page.workers().some(worker => worker.url().includes("reference-worker"))).toBe(true);
+  await page.locator(".mobile-backlinks").getByRole("button", { name: "Incoming link", exact: true }).tap();
+  await expect(page.locator("#mobile-title")).toHaveValue("Incoming link");
+  await page.getByRole("button", { name: "Notebook options", exact: true }).click(); await page.getByRole("button", { name: "Graph", exact: true }).click();
+  await expect(page.locator(".graph-node")).toHaveCount(2);
+  await page.setViewportSize({ width: 320, height: 640 });
+  const canvas = page.locator(".graph-canvas"), camera = page.locator(".graph-camera");
+  const rect = (await canvas.boundingBox())!;
+  expect(rect.width).toBe(320); expect(rect.height).toBeGreaterThan(550);
+  expect(await page.locator("#mobile-content").evaluate(element => element.scrollHeight <= element.clientHeight)).toBe(true);
+  const before = await camera.getAttribute("transform");
+  await page.getByRole("button", { name: "Zoom in", exact: true }).tap(); await expect(camera).not.toHaveAttribute("transform", before!);
+  const scale = async () => Number((await camera.getAttribute("transform"))!.match(/scale\(([^)]+)\)/)![1]);
+  const initialScale = await scale(), cdp = await context.newCDPSession(page);
+  const points = (distance: number) => [{ x: 160 - distance, y: 300 }, { x: 160 + distance, y: 300 }];
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: points(35) });
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: points(75) });
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  expect(await scale()).toBeGreaterThan(initialScale * 1.5);
+  await expect(page.locator(".mobile-graph")).toBeVisible();
+  await page.screenshot({ path: info.outputPath("mobile-graph-touch.png") });
+  await page.getByRole("button", { name: "Fit graph", exact: true }).tap();
+  await page.locator('.graph-node[aria-label="Link target"]').tap();
+  await expect(page.locator("#mobile-title")).toHaveValue("Link target");
+  await androidBack(page); await expect(page.locator(".mobile-graph")).toBeVisible();
+  await androidBack(page); await expect(page.locator("#mobile-title")).toHaveValue("Incoming link");
+  await androidBack(page); await expect(page.locator("#mobile-title")).toHaveValue("Link target");
+  await expect(page.locator("#mobile-pages")).toBeHidden();
+});
+
 test("ZIP restore cannot create a separate mobile notebook", async ({ page }) => {
   await start(page); await create(page, "Existing notebook page"); await saved(page);
   const source = "# Imported\n\nFrom another device.\n";
@@ -716,10 +1001,14 @@ test("keyboard dismissal keeps the current page and saves document, source and t
   await expect(page.getByRole("textbox", { name: "Page title", exact: true })).toHaveValue("键盘收起后保留标题");
 });
 
-test("mobile page list follows desktop order, nests descendants and retains collapse state after search", async ({ page }, testInfo) => {
+test("mobile page tree starts at its roots and keeps expanded branches when searching and reopening", async ({ page }, testInfo) => {
   await start(page, "?tree=1");
   await page.getByRole("button", { name: "Open pages", exact: true }).click();
   const titles = page.locator(".mobile-page-row > span:last-child");
+  await expect(titles).toHaveText(["A first root", "Z last root"]);
+  await expandBranch(page, "A first root");
+  await expect(titles).toHaveText(["A first root", "First child", "Second child", "Z last root"]);
+  await expandBranch(page, "First child");
   await expect(titles).toHaveText(["A first root", "First child", "Grandchild", "Second child", "Z last root"]);
   expect(await page.locator(".mobile-page-tree-row").evaluateAll(rows => rows.map(row => (row as HTMLElement).dataset.depth))).toEqual(["0", "1", "2", "1", "0"]);
   await page.screenshot({ path: testInfo.outputPath("mobile-page-hierarchy.png"), fullPage: true });
@@ -735,6 +1024,58 @@ test("mobile page list follows desktop order, nests descendants and retains coll
   await page.getByRole("button", { name: "Grandchild", exact: true }).click();
   await expect(page.getByRole("textbox", { name: "Page title", exact: true })).toHaveValue("Grandchild");
   await expect(page.locator(".pm-document")).toContainText("Grandchild content");
+  await page.getByRole("button", { name: "Open pages", exact: true }).click();
+  await expect(titles).toHaveText(["A first root", "First child", "Grandchild", "Second child", "Z last root"]);
+});
+
+test("Android Back closes overlays, then retraces visits without reopening the drawer", async ({ page }) => {
+  await start(page, "?tree=1");
+  const title = page.locator("#mobile-title"), drawer = page.locator("#mobile-pages");
+  const open = page.getByRole("button", { name: "Open pages", exact: true });
+  await expect(title).toHaveValue("A first root");
+  await open.click(); await page.getByRole("button", { name: "Z last root", exact: true }).click();
+  await expect(title).toHaveValue("Z last root");
+  await open.click(); await expandBranch(page, "A first root");
+  await page.getByRole("button", { name: "Second child", exact: true }).click();
+  await expect(title).toHaveValue("Second child");
+  await page.getByRole("button", { name: "Notebook options", exact: true }).click();
+  await page.getByRole("button", { name: "Add to Favorites", exact: true }).click();
+  await expect(page.locator("#mobile-menu")).toBeHidden();
+  await open.click(); await androidBack(page);
+  await expect(drawer).toBeHidden(); await expect(title).toHaveValue("Second child");
+  await androidBack(page); await expect(title).toHaveValue("Z last root");
+  await androidBack(page); await expect(title).toHaveValue("A first root");
+  await androidBack(page);
+  await page.getByRole("button", { name: "Notebook options", exact: true }).click();
+  await expect(page.locator("#mobile-menu")).toBeVisible();
+  await expect(drawer).toBeHidden(); await expect(title).toHaveValue("A first root");
+});
+
+test("Android Back follows a newly linked page and skips it after another window trashes it", async ({ page, context }) => {
+  await start(page, "?tree=1");
+  const title = page.locator("#mobile-title");
+  await expect(title).toHaveValue("A first root");
+  const other = await context.newPage(); await start(other); await context.setOffline(true);
+  await create(other, "New link target"); await saved(other);
+  const target = await other.evaluate(() => location.hash);
+  await page.bringToFront();
+  await page.evaluate(hash => { location.hash = hash; }, target);
+  await expect(title).toHaveValue("New link target");
+  const openLastRoot = async () => {
+    await page.getByRole("button", { name: "Open pages", exact: true }).click();
+    await page.getByRole("button", { name: "Z last root", exact: true }).click();
+    await expect(title).toHaveValue("Z last root");
+  };
+  await openLastRoot(); await androidBack(page);
+  await expect(title).toHaveValue("New link target");
+  await openLastRoot();
+  await other.getByRole("button", { name: "Notebook options", exact: true }).click();
+  await other.getByRole("button", { name: "Move to Trash", exact: true }).click();
+  const confirm = other.getByRole("dialog", { name: "Move to Trash?", exact: true });
+  await confirm.getByRole("button", { name: "Move to Trash", exact: true }).click();
+  await expect(confirm).toHaveCount(0);
+  await androidBack(page); await expect(title).toHaveValue("A first root");
+  await expect(page.locator("#mobile-pages")).toBeHidden();
 });
 
 test("editing needs no API connection and toolbar fits narrow and keyboard-sized viewports", async ({ page }) => {
@@ -760,6 +1101,8 @@ test("editing needs no API connection and toolbar fits narrow and keyboard-sized
 test("page switching reads one Markdown file and reuses the unchanged page drawer", async ({ page }) => {
   await start(page, "?tree=1");
   await page.getByRole("button", { name: "Open pages", exact: true }).click();
+  await expandBranch(page, "A first root");
+  await expandBranch(page, "First child");
   const row = await page.getByRole("button", { name: "Grandchild", exact: true }).elementHandle();
   await page.getByRole("button", { name: "Close pages", exact: true }).click();
   await page.getByRole("button", { name: "Open pages", exact: true }).click();
@@ -779,6 +1122,21 @@ test("page switching reads one Markdown file and reuses the unchanged page drawe
   expect(await page.evaluate(() => [...new Set((window as any).__pageReads)].length)).toBe(1);
 });
 
+test("large mobile drawers scroll and search every note with a bounded number of mounted rows", async ({ page }) => {
+  await start(page, "?largeTree=1");
+  const open = page.getByRole("button", { name: "Open pages", exact: true });
+  await open.click();
+  const list = page.locator("#mobile-page-list");
+  await expect(list.getByRole("button", { name: "Note 000" })).toBeVisible();
+  expect(await list.locator(".mobile-page-row").count()).toBeLessThan(40);
+  await list.evaluate(element => { element.scrollTop = element.scrollHeight; });
+  await list.getByRole("button", { name: "Note 095" }).click();
+  await expect(page.locator("#mobile-title")).toHaveValue("Note 095");
+  await open.click(); await page.getByRole("searchbox", { name: "Search pages" }).fill("Note 044");
+  await list.getByRole("button", { name: "Note 044" }).click();
+  await expect(page.locator("#mobile-title")).toHaveValue("Note 044");
+});
+
 test("page drawer refreshes hierarchy changes made in the source metadata", async ({ page }) => {
   await start(page, "?tree=1");
   await page.getByRole("button", { name: "Open pages", exact: true }).click();
@@ -789,12 +1147,15 @@ test("page drawer refreshes hierarchy changes made in the source metadata", asyn
   await page.keyboard.insertText(`---\nparent: ${parent}\n---\n`);
   await page.getByRole("button", { name: "Hide keyboard", exact: true }).click(); await saved(page);
   await page.getByRole("button", { name: "Open pages", exact: true }).click();
+  await expandBranch(page, "A first root");
   await expect(page.getByRole("button", { name: "Z last root", exact: true }).locator("..")).toHaveAttribute("data-depth", "1");
 });
 
 test("switching pages captures pending source input and keeps it after reopening", async ({ page }) => {
   await start(page, "?tree=1");
   await page.getByRole("button", { name: "Open pages", exact: true }).click();
+  await expandBranch(page, "A first root");
+  await expandBranch(page, "First child");
   await page.getByRole("button", { name: "Grandchild", exact: true }).click();
   await choosePageView(page, "source");
   await page.locator(".cm-content").click(); await page.keyboard.press("Control+End");
@@ -803,8 +1164,8 @@ test("switching pages captures pending source input and keeps it after reopening
   await page.getByRole("button", { name: "Second child", exact: true }).click();
   await expect(page.locator(".pm-document")).toContainText("Second child content");
   await expect(page.locator(".pm-document")).not.toContainText("切页前的待保存输入");
-  await page.getByRole("button", { name: "Open pages", exact: true }).click();
-  await page.getByRole("button", { name: "Grandchild", exact: true }).click();
+  await androidBack(page);
+  await expect(page.locator("#mobile-title")).toHaveValue("Grandchild");
   await expect(page.locator(".pm-document")).toContainText("切页前的待保存输入");
   await page.reload(); await expect(page.locator(".pm-document")).toContainText("切页前的待保存输入");
 });
@@ -864,6 +1225,124 @@ async function blockAction(page: Page, name: string) {
   await page.getByRole("button", { name: "Block actions", exact: true }).tap();
   await page.locator("#mobile-menu").getByRole("button", { name, exact: true }).tap();
 }
+
+test("touch block menus leave images and code unobstructed and act on the chosen block", async ({ page, context }, info) => {
+  await page.setViewportSize({ width: 320, height: 650 });
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.route("https://fixture.invalid/figure.svg", route => route.fulfill({
+    contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="280" height="90"><rect width="280" height="90" fill="#abc"/></svg>',
+  }));
+  const line = "0123456789".repeat(10);
+  await importTouchNote(page, [
+    '![Figure](https://fixture.invalid/figure.svg){custom="keep"}',
+    '```js\n' + line + '\n```', '```js\nsecond\n```',
+  ].join("\n\n"));
+  const image = page.locator(".pm-image-block-view"), code = page.locator(".pm-code-block");
+  const first = code.first(), second = code.nth(1), sheet = page.locator("#mobile-menu");
+  const imageOptions = image.getByRole("button", { name: "Image actions" });
+  const codeOptions = first.getByRole("button", { name: "Code block actions" });
+  await expect(image).toHaveAttribute("data-image-state", "loaded");
+  await expect(image.getByRole("button")).toHaveCount(1);
+  await expect(first.getByRole("button")).toHaveCount(1);
+  const frame = (await image.locator("img").boundingBox())!, imageMenu = (await imageOptions.boundingBox())!;
+  const pre = (await first.locator("pre").boundingBox())!, codeMenu = (await codeOptions.boundingBox())!;
+  expect(imageMenu.y).toBeGreaterThanOrEqual(frame.y + frame.height - 1);
+  expect(codeMenu.y + codeMenu.height).toBeLessThanOrEqual(pre.y + 1);
+  for (const rect of [imageMenu, codeMenu]) {
+    expect(rect.width).toBeGreaterThanOrEqual(44); expect(rect.height).toBeGreaterThanOrEqual(44);
+    expect(rect.x + rect.width).toBeLessThanOrEqual(320);
+  }
+  await page.screenshot({ path: info.outputPath("mobile-block-menus-closed.png"), scale: "css" });
+  await imageOptions.tap();
+  await expect(sheet.getByRole("button", { name: "Crop image" })).toBeEnabled();
+  await expect(sheet.getByRole("button", { name: "Download image" })).toBeEnabled();
+  await sheet.getByRole("button", { name: "Expand image" }).tap();
+  await expect(page.getByRole("dialog", { name: "Expanded image" })).toBeVisible();
+  await page.getByRole("button", { name: "Close expanded image" }).tap();
+  await imageOptions.tap();
+  await sheet.getByRole("button", { name: "Image alignment" }).tap();
+  await sheet.getByRole("button", { name: "Align right" }).tap();
+  await expect(image).toHaveAttribute("data-align", "right");
+
+  await codeOptions.tap();
+  await sheet.getByRole("button", { name: "Copy code" }).tap();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(line);
+  await codeOptions.tap();
+  await sheet.getByRole("button", { name: "Wrap code" }).tap();
+  await expect(first.locator("pre")).toHaveCSS("white-space", "pre-wrap");
+  await expect(second.locator("pre")).toHaveCSS("white-space", "pre");
+  await codeOptions.tap();
+  await expect(sheet.getByRole("button", { name: "Wrap code" })).toHaveAttribute("aria-pressed", "true");
+  await page.screenshot({ path: info.outputPath("mobile-code-actions.png"), scale: "css" });
+  await androidBack(page);
+  await expect(sheet).toBeHidden();
+  await second.getByRole("button", { name: "Code block actions" }).tap();
+  await sheet.getByRole("button", { name: "Code language" }).tap();
+  const picker = page.getByRole("dialog", { name: "Choose code language" });
+  await picker.getByRole("searchbox").fill("python");
+  await picker.getByRole("button", { name: "Python", exact: true }).tap();
+  await second.locator("code").tap(); await page.keyboard.press("End"); await page.keyboard.insertText(" edited");
+  await expect(second.locator("code")).toHaveText("second edited");
+  await saved(page); await page.reload();
+  await expect(second.locator(".pm-code-toolbar")).toContainText("Python");
+  await choosePageView(page, "source");
+  await expect(page.locator(".cm-content")).toContainText('custom="keep"');
+  await expect(page.locator(".cm-content")).toContainText("second edited");
+});
+
+test("card and nested block menus are reachable without desktop hover", async ({ page }) => {
+  await page.route("https://fixture.invalid/frame", route => route.fulfill({ contentType: "text/html", body: "<p>Embedded content</p>" }));
+  await importTouchNote(page, [
+    '<bookmark url="https://fixture.invalid/" title="Saved bookmark"/>',
+    '<web-embed url="https://fixture.invalid/frame" height="120"/>',
+    '<link-preview url="https://fixture.invalid/preview" title="Preview"/>',
+    '<synced_block>\n\n```js\nnested\n```\n\n</synced_block>',
+    '<ai-block generate="summary">\nResult\n</ai-block>',
+  ].join("\n\n"));
+  const sheet = page.locator("#mobile-menu");
+  for (const [title, command] of [
+    ["Bookmark actions", "Edit bookmark link"], ["Embed actions", "Open in browser"],
+    ["Link preview actions", "Expand preview"], ["Synced block actions", "Synced block locations"],
+    ["Code block actions", "Copy code"], ["AI block actions", "Settings"],
+  ]) {
+    const trigger = page.getByRole("button", { name: title, exact: true });
+    await trigger.tap();
+    await expect(sheet).toHaveAccessibleName(title);
+    await expect(sheet.getByRole("button", { name: command, exact: true })).toBeEnabled();
+    await sheet.getByRole("button", { name: "Close menu" }).tap();
+    await expect(trigger).toBeFocused();
+  }
+});
+
+test("tiny images keep a full touch target and block menus respect the page dialect", async ({ page }) => {
+  await page.route("https://fixture.invalid/pixel.png", route => route.fulfill({
+    contentType: "image/png",
+    body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6Z8sAAAAASUVORK5CYII=", "base64"),
+  }));
+  const source = '![](https://fixture.invalid/pixel.png)\n\n```js\nexample\n```';
+  await importTouchNote(page, source);
+  await page.getByRole("button", { name: "Notebook options" }).tap();
+  const dialect = page.getByRole("combobox", { name: "Page dialect" });
+  await dialect.selectOption("notion-markdown");
+  await expect(dialect).toBeEnabled();
+  await expect(dialect).toHaveValue("notion-markdown");
+  await page.getByRole("button", { name: "Close menu" }).tap();
+  const image = page.locator(".pm-image-block-view");
+  await expect(image).toHaveClass(/pm-image-small/);
+  const imageTrigger = image.getByRole("button", { name: "Image actions" });
+  expect((await imageTrigger.boundingBox())!.width).toBeGreaterThanOrEqual(44);
+  await imageTrigger.tap();
+  const menu = page.locator("#mobile-menu");
+  await expect(menu.getByRole("button", { name: "Crop image" })).toBeDisabled();
+  await expect(menu.getByRole("button", { name: "Edit caption" })).toBeEnabled();
+  await page.keyboard.press("Escape");
+  await expect(imageTrigger).toBeFocused();
+  await page.getByRole("button", { name: "Code block actions" }).tap();
+  await expect(menu.getByRole("button", { name: "Add caption" })).toBeDisabled();
+  await androidBack(page);
+  await choosePageView(page, "source");
+  await expect(page.locator(".cm-content")).toContainText("![](https://fixture.invalid/pixel.png)");
+});
 async function selectText(page: Page, text: string) {
   await page.locator(".pm-document p").filter({ hasText: text }).first().evaluate(element => {
     const range = document.createRange(); range.selectNodeContents(element);
@@ -1125,7 +1604,7 @@ test("keyboard-hidden long press drags blocks with a drop line and keeps the key
   const cdp = await page.context().newCDPSession(page);
   const first = (await page.locator(".pm-document > p").first().boundingBox())!;
   const last = (await page.locator(".pm-document > p").last().boundingBox())!;
-  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: first.x + 45, y: first.y + 12 }] });
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: first.x + first.width - 12, y: first.y + 12 }] });
   await expect(page.locator(".pm-touch-drag-preview")).toBeVisible();
   await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: last.x + 45, y: last.y + last.height - 2 }] });
   await expect(page.locator(".pm-touch-drop-line")).toBeVisible();
@@ -1138,19 +1617,49 @@ test("keyboard-hidden long press drags blocks with a drop line and keeps the key
   await expect(page.locator(".pm-document > p")).toHaveText(["First drag", "Second drag", "Third drag"]);
   await cdp.detach();
 });
+test("hidden keyboard leaves wrapped and marked text selectable and a short tap on whitespace editable", async ({ page }) => {
+  await importTouchNote(page, "Start " + "ordinary text ".repeat(6) + "**selected**\n\nNext row\n");
+  const editor = page.locator(".pm-document");
+  await page.getByRole("button", { name: "Hide keyboard", exact: true }).tap();
+  const word = editor.locator("strong");
+  const { x, y } = await word.evaluate(element => {
+    const range = document.createRange();
+    range.selectNodeContents(element.firstChild!);
+    const rect = Array.from(range.getClientRects()).at(-1)!;
+    return { x: (rect.left + rect.right) / 2, y: (rect.top + rect.bottom) / 2 };
+  });
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+  // The desktop Chrome touch preview has no Android word-selection action mode.
+  // A press on text must leave both editing and its native context menu available.
+  expect(await word.evaluate(element => element instanceof HTMLElement && element.isContentEditable && element.dispatchEvent(
+    new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
+  ))).toBe(true);
+  await page.waitForTimeout(700);
+  await expect(page.locator(".pm-touch-drag-preview")).toBeHidden();
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await page.getByRole("button", { name: "Hide keyboard", exact: true }).tap();
+  const row = editor.locator("p").last(), bounds = (await row.boundingBox())!;
+  await page.touchscreen.tap(bounds.x + bounds.width - 12, bounds.y + bounds.height / 2);
+  await expect(editor).toBeFocused();
+  await page.keyboard.insertText("!");
+  await expect(row).toHaveText("Next row!");
+  await cdp.detach();
+});
 test("scrolling, cancelled gestures and editing focus do not reorder touch blocks", async ({ page }) => {
   await importTouchNote(page, Array.from({ length: 30 }, (_, i) => `Row ${i}`).join("\n\n") + "\n");
   await page.getByRole("button", { name: "Hide keyboard", exact: true }).tap();
   const cdp = await page.context().newCDPSession(page);
   const first = (await page.locator(".pm-document > p").first().boundingBox())!;
-  const point = { x: first.x + 45, y: first.y + 12 };
+  const point = { x: first.x + first.width - 12, y: first.y + 12 };
   await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
   await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: point.x, y: point.y - 50 }] });
   await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
   await expect(page.locator(".pm-touch-drag-preview")).toBeHidden();
+  await expect.poll(() => page.locator("#mobile-content").evaluate(element => element.scrollTop)).toBeGreaterThan(0);
   await page.locator(".pm-document > p").first().scrollIntoViewIfNeeded();
   const rect = (await page.locator(".pm-document > p").first().boundingBox())!;
-  const startPoint = { x: rect.x + 45, y: rect.y + 12 };
+  const startPoint = { x: rect.x + rect.width - 12, y: rect.y + 12 };
   await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [startPoint] });
   await expect(page.locator(".pm-touch-drag-preview")).toBeVisible();
   await cdp.send("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] });
@@ -1172,11 +1681,16 @@ test("native keyboard state allows dragging a focused list row with all descenda
   await parent.tap();
   const cdp = await page.context().newCDPSession(page);
   const first = (await parent.boundingBox())!, last = (await sibling.boundingBox())!;
-  const point = { x: first.x + 35, y: first.y + 12 };
+  const point = { x: first.x + first.width - 12, y: first.y + 12 };
   // Capacitor keeps the editor focused when the system dismisses the IME.
   await page.evaluate(() => window.dispatchEvent(Object.assign(new Event("notdown:keyboard-state"), { visible: false })));
   await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
-  await expect(page.locator(".pm-touch-drag-preview")).toBeVisible();
+  // Android may recognize the long press before the editor's fallback timer.
+  expect(await parent.evaluate((element, { x, y }) => {
+    const menu = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: x, clientY: y });
+    element.dispatchEvent(menu);
+    return menu.defaultPrevented && !document.querySelector<HTMLElement>(".pm-touch-drag-preview")!.hidden;
+  }, point)).toBe(true);
   await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: last.x + 35, y: last.y + last.height - 2 }] });
   await expect(page.locator(".pm-touch-drop-line")).toBeVisible();
   await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
@@ -1197,7 +1711,7 @@ test("long drag scrolls near the edge and a second finger cancels without changi
   const first = (await page.locator(".pm-document > p").first().boundingBox())!;
   const content = (await page.locator("#mobile-content").boundingBox())!;
   const point = { x: first.x + 35, y: content.y + content.height - 12, id: 1 };
-  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: first.x + 35, y: first.y + 12, id: 1 }] });
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: first.x + first.width - 12, y: first.y + 12, id: 1 }] });
   await expect(page.locator(".pm-touch-drag-preview")).toBeVisible();
   await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [point] });
   await expect.poll(() => page.locator("#mobile-content").evaluate(element => element.scrollTop)).toBeGreaterThan(80);

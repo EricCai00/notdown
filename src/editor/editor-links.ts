@@ -2,20 +2,52 @@ import { isEditorKind } from "../document/node-identity";
 import { createElement, ArrowUpRight } from "lucide";
 import { pageIconElement } from "../shared/page-icons";
 import { pageReferenceContent } from "../shared/page-reference-content";
-import type { Mark, Node as ProseMirrorNode } from "prosemirror-model";
+import { DOMSerializer, type Mark, type Node as ProseMirrorNode } from "prosemirror-model";
 import type { EditorState } from "prosemirror-state";
-import type { NodeView, NodeViewConstructor } from "prosemirror-view";
+import type { MarkView, MarkViewConstructor, NodeView, NodeViewConstructor, ViewMutationRecord } from "prosemirror-view";
 import { localPageTarget, pageUrl, safeReference } from "../document/notion-syntax";
 import { nodeReference, referenceHref, referenceLabel, resolveReferencePage } from "../document/internal-reference";
-import { externalIdentity, unknownEntityLabel } from "../features/references/external-entity";
+import { externalIdentity, hasNotionImport, unknownEntityLabel } from "../features/references/external-entity";
 import { externalEntitiesChanged, resolveExternal } from "../features/references/external-client";
 
 export interface LinkedPage {
+  notionImport?: Record<string, unknown>;
   id: string;
   title: string;
   icon?: string;
   parent?: string | null;
   trashed?: boolean;
+}
+
+/** View-only resolution keeps the original URL, marks and label in the document. */
+class ImportedLinkView implements MarkView {
+  readonly dom: HTMLElement;
+  private events = new AbortController();
+  constructor(private mark: Mark) {
+    this.dom = DOMSerializer.renderSpec(document, mark.type.spec.toDOM!(mark, true)).dom as HTMLElement;
+    document.addEventListener(externalEntitiesChanged, () => this.render(), { signal: this.events.signal });
+    this.render();
+  }
+  private render() {
+    const entity = resolveExternal(this.mark.attrs.href);
+    const resolved = entity?.status === "resolved" && !!entity.localId;
+    this.dom.classList.toggle("external-unresolved", !resolved);
+    this.dom.dataset.referenceUrl = this.mark.attrs.href;
+    if (resolved) {
+      this.dom.setAttribute("href", `#page/${entity.localId}`);
+      this.dom.removeAttribute("aria-disabled"); this.dom.removeAttribute("tabindex");
+    } else {
+      this.dom.removeAttribute("href"); this.dom.setAttribute("aria-disabled", "true"); this.dom.tabIndex = -1;
+    }
+  }
+  ignoreMutation(mutation: ViewMutationRecord) { return mutation.type === "attributes" && mutation.target === this.dom; }
+  destroy() { this.events.abort(); }
+}
+
+export function createLinkMarkViews(currentPage?: () => LinkedPage | undefined): Record<string, MarkViewConstructor> {
+  return { link: mark => hasNotionImport(currentPage?.()) && externalIdentity(mark.attrs.href) && !Object.hasOwn(mark.attrs.markdownAttrs ?? {}, "download")
+    ? new ImportedLinkView(mark)
+    : { dom: DOMSerializer.renderSpec(document, mark.type.spec.toDOM!(mark, true)).dom as HTMLElement } };
 }
 
 export function isOwnedPageEntry(node: ProseMirrorNode): boolean {

@@ -114,13 +114,16 @@ export function createDatabases(host: Host) {
     const pages = await host.scanPages();
     const before = await host.readOptional(metadataPath);
     const index = await host.readMetadata();
+    return { pages, before, index, ...resourcesFrom(index) };
+  }
+  function resourcesFrom(index: Index): DatabaseResources {
     const resources: DatabaseResources = { databases: {}, dataSources: {}, views: {} };
     for (const key of ["databases", "dataSources", "views"] as const) {
       const entries = index[key] ?? {};
       if (!object(entries) || Object.values(entries).some(value => !object(value))) throw new VaultError(422, `Invalid ${key} metadata; original file preserved`);
       (resources as any)[key] = Object.fromEntries(Object.entries(entries).map(([id, value]) => [id, stamped(value as any)]));
     }
-    return { pages, before, index, ...resources };
+    return resources;
   }
   type Context = Awaited<ReturnType<typeof context>>;
   async function archive(kind: string, value: unknown) {
@@ -140,7 +143,7 @@ export function createDatabases(host: Host) {
     try { if (guardedPages) await host.commitResources({ ...ctx.index, databases: ctx.databases, dataSources: ctx.dataSources, views: ctx.views }, ctx.before, guardedPages); else await host.atomicWrite(metadataPath, after, ctx.before); }
     catch (error) { throw new VaultError(409, "Metadata changed during save; both versions remain recoverable.", { recoveryPath, cause: String(error) }); }
   }
-  function source(ctx: Context, id: string, allowUnavailable = false) {
+  function source(ctx: DatabaseResources, id: string, allowUnavailable = false) {
     assertId(id); const found = ctx.dataSources[id];
     if (!found) throw new VaultError(404, "Data source not found");
     const unavailable = found.trashed || found.unavailable || !!found.ownerDatabaseId && !ctx.databases[found.ownerDatabaseId];
@@ -148,11 +151,11 @@ export function createDatabases(host: Host) {
     properties(found.properties);
     return unavailable ? { ...found, unavailable: true } : found;
   }
-  function databaseHost(ctx: Context, database: Database): Page | undefined {
+  function databaseHost(ctx: Pick<Context, "pages">, database: Database): Page | undefined {
     return ctx.pages.find(page => page.id === database.pageId && page.databaseId === database.id)
       ?? ctx.pages.find(page => page.databaseId === database.id);
   }
-  function presentedDatabase(ctx: Context, database: Database, hidden = trashedPageIds(ctx.pages)): Database {
+  function presentedDatabase(ctx: Pick<Context, "pages" | "index">, database: Database, hidden = trashedPageIds(ctx.pages)): Database {
     const page = databaseHost(ctx, database);
     if (page) return { ...database, title: page.title, icon: page.icon, pageId: page.id, parent: page.parent, trashed: hidden.has(page.id) };
     // Recycle keeps metadata for recovery. A previously hosted collection whose
@@ -160,6 +163,10 @@ export function createDatabases(host: Host) {
     const wasHosted = typeof database.pageId === "string" ||
       Object.values(ctx.index.pages).some(entry => entry.databaseId === database.id);
     return { ...database, parent: null, ...(wasHosted ? { trashed: true } : {}) };
+  }
+  function listVisible(ctx: Pick<Context, "pages" | "index" | "databases">) {
+    const hidden = trashedPageIds(ctx.pages);
+    return Object.values(ctx.databases).map(database => presentedDatabase(ctx, database, hidden)).filter(database => !database.trashed);
   }
   function owningDatabase(ctx: Context, dataSource: DatabaseDataSource): Database | undefined {
     const candidates = Object.values(ctx.databases).filter(database => database.dataSourceIds.includes(dataSource.id));
@@ -349,9 +356,20 @@ export function createDatabases(host: Host) {
       for (const viewId of database.viewIds) delete ctx.views[viewId];
       return host.convertWikiPage(current.hostPage.id, input.hostRevision, ctx, ctx.before, false);
     }),
-    list: () => host.serialize(async () => { const ctx = await context(), hidden = trashedPageIds(ctx.pages); return Object.values(ctx.databases).map(database => presentedDatabase(ctx, database, hidden)).filter(database => !database.trashed); }),
+    list: () => host.serialize(async () => listVisible(await context())),
+    listFromSnapshot: (pages: Page[], index: Index) => listVisible({ pages, index, databases: resourcesFrom(index).databases }),
+    sourceFromSnapshot: (id: string, index: Index) => source(resourcesFrom(index), id),
     get: (id: string) => host.serialize(async () => snapshot(await context(), id)),
     getSource: (id: string) => host.serialize(async () => source(await context(), id)),
+    schemas: () => host.serialize(async () => {
+      const ctx = await context(), hidden = trashedPageIds(ctx.pages);
+      // One validated disk scan for the Vault list, shared across all sources.
+      return Object.values(ctx.dataSources).flatMap(item => {
+        const owner = owningDatabase(ctx, item);
+        return !owner || item.trashed || item.unavailable || presentedDatabase(ctx, owner, hidden).trashed
+          ? [] : [source(ctx, item.id)];
+      });
+    }),
     listSources: (includeTrashed = false) => host.serialize(async () => {
       const ctx = await context(), hidden = trashedPageIds(ctx.pages);
       return Object.values(ctx.dataSources).flatMap(item => {

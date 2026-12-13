@@ -326,6 +326,39 @@ html[data-emoji-style="system"] .document-wrap.has-page-cover .page-emblem:has(.
   cursor: pointer;
 }
 
+.page-cover-sheet {
+  inset: auto 0 0;
+  width: min(100%, 540px);
+  max-width: 100%;
+  max-height: min(75dvh, var(--mobile-height, 100dvh));
+  box-sizing: border-box;
+  margin: 0 auto;
+  padding: 8px 12px calc(12px + env(safe-area-inset-bottom));
+  border: 0;
+  border-radius: 18px 18px 0 0;
+  background: #fff;
+  color: #37352f;
+  overflow: hidden;
+}
+.page-cover-sheet[open] { display: flex; flex-direction: column; }
+.page-cover-sheet::backdrop { background: #1d1b1766; }
+.page-cover-sheet .mobile-dialog-heading { flex-shrink: 0; margin: 0 0 4px; padding-inline: 8px 0; }
+.page-cover-sheet .mobile-dialog-heading button {
+  min-height: 44px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.page-cover-sheet .page-cover-picker { position: static; min-height: 0; border: 0; border-radius: 0; box-shadow: none; }
+.page-cover-sheet .page-cover-picker-tabs { height: 44px; gap: 4px; padding-inline: 0; overflow-x: auto; }
+.page-cover-sheet .page-cover-picker-tabs button { min-width: 44px; justify-content: center; padding-inline: 6px; }
+.page-cover-sheet .page-cover-picker-body { overscroll-behavior: contain; padding-inline: 0; }
+.page-cover-sheet .page-cover-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.page-cover-sheet .page-cover-picker-form input:not([type]) { box-sizing: border-box; font-size: 16px; }
+.page-cover-sheet .page-cover-picker-form button[type="submit"] { min-height: 44px; }
+
 @media (max-width: 1200px) {
   .page-cover-region { margin: 0 -60px; }
 }

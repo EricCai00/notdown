@@ -5,8 +5,11 @@ import path from "node:path";
 import { parse } from "yaml";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { clipboardPickle } from "../unit/notion-copied-blocks-fixture.js";
 import { privateRoot } from "../unit/notion-private-blocks-fixture.js";
+import { pdf } from "./pdf-fixture";
 
 async function readNotes(vaultPath: string) {
   const files = await fs.readdir(path.join(vaultPath, "pages"));
@@ -81,6 +84,45 @@ test("desktop settings has grouped navigation and the Markdown display preferenc
   await page.screenshot({ path: ".run/logs/settings-desktop-packaged.png" });
   await dialog.getByRole("button", { name: "Done", exact: true }).click();
   await expect(dialog).toHaveCount(0);
+});
+
+test("desktop pairs a vault with an external stdio client and revokes the connection", async () => {
+  const folder = path.join(root, "Agent pairing");
+  await fs.mkdir(folder);
+  const page = await chooseFolder(folder, "create");
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Workspace settings", exact: true });
+  await dialog.getByRole("button", { name: "Connections", exact: true }).click();
+  const access = dialog.getByRole("combobox", { name: "Assistant access" });
+  await expect(access).toHaveValue("off");
+  await expect(dialog.getByRole("button", { name: "Copy MCP configuration" })).toBeDisabled();
+  await access.selectOption("read");
+  await expect(access).toHaveValue("read");
+  // Capture the exact configuration written by the UI without replacing the user's clipboard.
+  await desktop.evaluate(({ clipboard }) => { clipboard.writeText = value => { (globalThis as any).testAgentConfig = value; }; });
+  await dialog.getByRole("button", { name: "Copy MCP configuration" }).click();
+  await expect(dialog.getByText("Configuration copied", { exact: true })).toBeVisible();
+  const settings = await desktop.evaluate(() => JSON.parse((globalThis as any).testAgentConfig));
+  const entry = Object.values(settings.mcpServers)[0] as { command: string; args: string[]; env: Record<string, string> };
+  const client = new Client({ name: "desktop-acceptance", version: "1" });
+  try {
+    await client.connect(new StdioClientTransport({ ...entry, stderr: "pipe" }));
+    const call = async (name: string, args = {}) => (await client.callTool({ name, arguments: args })).structuredContent as Record<string, any>;
+    expect((await call("list_vaults")).vaults).toMatchObject([{ name: "Agent pairing", access: "read", online: true }]);
+    expect((await call("create_page", { title: "Denied" })).status).toBe(403);
+    await access.selectOption("write"); await expect(access).toHaveValue("write");
+    const created = (await call("create_page", { title: "Desktop MCP", body: "# Topic\nOriginal" })).page;
+    expect((await call("search_pages", { query: "Original" })).pages[0].id).toBe(created.id);
+    const outline = await call("read_page", { id: created.id, view: "outline" });
+    const patched = await call("patch_page", { id: created.id, baseRevision: outline.page.revision, section: outline.sections[1].selector,
+      operation: "append", markdown: "From the agent" });
+    expect(patched.revision).toBeTruthy();
+    const response = await page.evaluate(async id => (await fetch("/api/pages/" + id)).json(), created.id);
+    expect(response.body).toBe("# Topic\nOriginal\nFrom the agent");
+    await access.selectOption("off"); await expect(access).toHaveValue("off");
+    expect((await call("list_vaults")).vaults).toEqual([]);
+    expect((await call("read_page", { id: created.id })).status).toBe(403);
+  } finally { await client.close(); }
 });
 
 test("packaged databases own JSON files, link shared sources, and keep Wiki Home as Markdown", async () => {
@@ -308,6 +350,35 @@ test("integrated title bar keeps native controls and desktop tab shortcuts save 
   await expect.poll(async () => (await desktop.windows()).length).toBe(1);
 });
 
+test("Tab at the start of a desktop list item keeps its existing children at their original depth", async () => {
+  const vaultPath = path.join(root, "List indentation");
+  await fs.mkdir(vaultPath);
+  const page = await chooseFolder(vaultPath, "create");
+  const title = "Desktop list indentation";
+  const status = await page.evaluate(async title => (await fetch("/api/pages", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ title, bodyFormat: "notion-markdown", body: "- First\n- Parent\n- Moving\n\t- Child\n- Tail" }),
+  })).status, title);
+  expect(status).toBe(201);
+  await page.reload();
+  await page.getByRole("button", { name: title, exact: true }).click();
+  const top = page.locator("#editor .pm-document > ul > li");
+  await top.nth(2).locator(":scope > .pm-item-content > p").click();
+  await page.keyboard.press("Home");
+  await page.keyboard.press("Tab");
+  const heads = top.nth(1).locator(":scope > .pm-item-content > ul > li > .pm-item-content > p");
+  await expect(top.locator(":scope > .pm-item-content > p")).toHaveText(["First", "Parent", "Tail"]);
+  await expect(heads).toHaveText(["Moving", "Child"]);
+  await page.keyboard.type("Edited ");
+  await expect(heads).toHaveText(["Edited Moving", "Child"]);
+  await page.keyboard.press("Control+s");
+  await expect.poll(async () => (await readNotes(vaultPath)).find(note => note.title === title)?.body)
+    .toMatch(/- Parent\n\t- Edited Moving\n\t- Child\n- Tail/);
+  await page.reload();
+  await expect(heads).toHaveText(["Edited Moving", "Child"]);
+});
+
 test("two vaults isolate drafts and folder import copies its sources", async () => {
   const firstPath = path.join(root, "First"); await fs.mkdir(firstPath);
   const first = await chooseFolder(firstPath, "create");
@@ -391,6 +462,57 @@ test("interface language persists across desktop origins, vaults and restart", a
   await second.locator('select[name="ui-language"]').selectOption("en");
   await expect(page.locator('#sidebar [data-action="settings"]')).toContainText("Workspace settings");
 });
+test("expanded PDFs close independently of the editor", async () => {
+  const vaultPath = path.join(root, "PDF reader"); await fs.mkdir(vaultPath);
+  const page = await chooseFolder(vaultPath, "create");
+  const { id, assetPath } = await page.evaluate(async data => {
+    const post = async (url: string, body: unknown) => {
+      const response = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      if (!response.ok) throw new Error(await response.text());
+      return response.json();
+    };
+    const asset = await post("/api/assets", { name: "Preview.pdf", contentType: "application/pdf", data });
+    const note = await post("/api/pages", {
+      title: "PDF reader", syntax: { version: 1, variant: "notdown", extensions: {} },
+      body: `<pdf src="${asset.path}">Expand preview</pdf>\n\nKeep editing`,
+    });
+    return { id: note.id, assetPath: asset.path };
+  }, pdf().toString("base64"));
+  const editorURL = `${new URL(page.url()).origin}/#page/${id}`;
+  const pdfURL = new URL(assetPath, editorURL).href;
+  await page.goto(editorURL);
+  const viewer = page.locator(".pm-pdf-preview object");
+  const handle = page.getByRole("button", { name: "Resize PDF from bottom right" });
+  await handle.scrollIntoViewIfNeeded();
+  const initial = (await viewer.boundingBox())!;
+  const bounds = (await handle.boundingBox())!;
+  const x = bounds.x + bounds.width / 2, y = bounds.y + bounds.height - 5;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x - 50, y - 50, { steps: 4 });
+  await page.mouse.up();
+  const resized = (await viewer.boundingBox())!;
+  expect(resized.width).toBeCloseTo(initial.width - 100, 0);
+  expect(resized.height).toBeCloseTo(initial.height - 50, 0);
+
+  for (const open of [
+    () => page.getByRole("link", { name: "Expand preview", exact: true }).click(),
+    () => page.evaluate(url => { window.location.assign(url); }, pdfURL),
+  ]) {
+    const opened = desktop.waitForEvent("window", { timeout: 7_000 });
+    await open();
+    const reader = await opened;
+    await reader.waitForURL(pdfURL);
+    const closed = reader.waitForEvent("close", { timeout: 5_000 });
+    await desktop.evaluate(({ BrowserWindow }, url) => {
+      BrowserWindow.getAllWindows().find(window => window.webContents.getURL() === url)!.close();
+    }, pdfURL);
+    await closed;
+    expect(await page.evaluate(() => window.location.href)).toBe(editorURL);
+    expect(await page.locator(".pm-document").textContent()).toContain("Keep editing");
+  }
+});
+
 test("closing saves pending input to the vault, hides to tray and restores the same window and tabs", async () => {
   const welcome = await desktop.firstWindow();
   await expect(welcome.getByRole("heading", { name: "Notdown", exact: true })).toBeVisible();

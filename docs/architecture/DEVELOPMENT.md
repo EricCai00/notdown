@@ -172,7 +172,7 @@ For optional real-provider acceptance, set `NOTDOWN_ANDROID_CONNECTION_FILE` to 
 | --- | --- |
 | Block Explorer | Sidebar entry or `/block-catalog.html` on the development service; inspect content objects, dialects, syntax examples and extension provenance. |
 | Markdown Lab | `/markdown-lab.html`; compare source and HTML from different renderers independently of vault autosave. See the [Lab guide](../features/MARKDOWN-LAB.md) for external dependencies. |
-| MCP | Start the local API first, then run `npm run mcp` in the repository directory. The stdio bridge defaults to `NOTE_API_URL=http://127.0.0.1:4318`. Writes must include the revision obtained when reading; see the [API](../reference/API.md). |
+| MCP | Use [desktop pairing or the development bridge](../features/AGENT-ACCESS.md). Start the local API before using the development bridge at `NOTE_API_URL=http://127.0.0.1:4318`. |
 | MyBase | Export current page metadata using stable UUIDs and actual data types. It does not automatically write to the main repository; see the [integration contract](../reference/MYBASE.md). |
 
 Optional AI, transcription and preview service settings live under the vault's `.notdown/`, outside page Markdown. Invoking generation or transcription sends the corresponding text or audio to the configured service.

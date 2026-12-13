@@ -1,7 +1,8 @@
 import { DOMSerializer, type Node as PMNode } from "prosemirror-model";
 import type { EditorView, NodeView } from "prosemirror-view";
+import { collapseTouchToolbar } from "./touch-block-toolbar";
 import { closeHistory } from "prosemirror-history";
-import { createElement, Check, ChevronDown, Copy, CornerDownLeft, Ellipsis, type IconNode } from "lucide";
+import { createElement, Check, ChevronDown, Copy, CornerDownLeft, Ellipsis, X, type IconNode } from "lucide";
 import { codeCaption } from "../document/code-caption";
 import { codeLanguage, codeLanguageLabel, filterCodeLanguages } from "./code-languages";
 import { rememberCodeLanguage } from "./code-input-preferences";
@@ -32,6 +33,8 @@ export class CodeBlockView implements NodeView {
   readonly contentDOM: HTMLElement;
   private pre: HTMLElement;
   private toolbar = document.createElement("div");
+  private touchTrigger?: HTMLButtonElement;
+  private copyStatus?: HTMLElement;
   private languageButton = document.createElement("button");
   private languageText = document.createElement("span");
   private copyButton = button("Copy code", Copy);
@@ -75,6 +78,15 @@ export class CodeBlockView implements NodeView {
     this.moreButton.setAttribute("aria-haspopup", "menu");
     this.moreButton.addEventListener("click", () => this.toggleMenu("more"));
     this.toolbar.append(this.languageButton, this.copyButton, this.wrapButton, this.moreButton);
+    this.touchTrigger = collapseTouchToolbar(view, this.toolbar, "Code block actions", () => [
+      this.copyButton, this.wrapButton, this.languageButton, this.captionAction(),
+    ]);
+    if (this.touchTrigger) {
+      this.languageText.className = "pm-code-language-name";
+      this.copyStatus = document.createElement("span");
+      this.copyStatus.setAttribute("role", "status");
+      this.touchTrigger.before(this.languageText, this.copyStatus);
+    }
     this.captionInput.type = "text";
     this.captionInput.className = "pm-code-caption";
     this.captionInput.contentEditable = "false";
@@ -132,18 +144,23 @@ export class CodeBlockView implements NodeView {
   }
 
   private async copy() {
+    let message: string;
     try {
       await navigator.clipboard.writeText(this.node.textContent);
-      this.copyButton.title = "Copied";
-      this.copyButton.setAttribute("aria-label", "Copied");
+      message = "Copied";
     } catch {
-      this.copyButton.title = "Copy failed";
-      this.copyButton.setAttribute("aria-label", "Copy failed");
+      message = "Copy failed";
+    }
+    if (this.copyStatus) this.copyStatus.textContent = message;
+    else {
+      this.copyButton.title = message;
+      this.copyButton.setAttribute("aria-label", message);
     }
     clearTimeout(this.copyTimer);
     this.copyTimer = window.setTimeout(() => {
       this.copyButton.title = "Copy code";
       this.copyButton.setAttribute("aria-label", "Copy code");
+      if (this.copyStatus) this.copyStatus.textContent = "";
     }, 1800);
   }
 
@@ -161,7 +178,7 @@ export class CodeBlockView implements NodeView {
     if (kind === "language" && !this.view.editable) return;
     if (this.menuKind === kind) { this.closeMenu(); return; }
     this.closeMenu();
-    const panel = document.createElement("div");
+    const panel = this.touchTrigger ? document.createElement("dialog") : document.createElement("div");
     panel.className = kind === "language" ? "pm-code-language-menu" : "pm-code-more-menu";
     panel.setAttribute("role", kind === "language" ? "dialog" : "menu");
     panel.setAttribute("aria-label", kind === "language" ? "Choose code language" : "Code block options");
@@ -172,6 +189,18 @@ export class CodeBlockView implements NodeView {
     if (kind === "language") this.buildLanguageMenu(panel);
     else this.buildMoreMenu(panel);
     document.body.append(panel);
+    if (panel instanceof HTMLDialogElement) {
+      const heading = document.createElement("header");
+      heading.className = "mobile-dialog-heading";
+      const title = document.createElement("h2"); title.textContent = "Code language";
+      const close = button("Close language picker", X);
+      close.onclick = () => panel.close();
+      heading.append(title, close); panel.prepend(heading);
+      panel.addEventListener("close", () => { if (this.panel === panel) this.closeMenu(); });
+      panel.showModal();
+      panel.querySelector("input")?.focus();
+      return;
+    }
     const events = this.panelEvents = new AbortController();
     const position = () => {
       const rect = anchor.getBoundingClientRect();
@@ -264,7 +293,7 @@ export class CodeBlockView implements NodeView {
     renderList();
   }
 
-  private buildMoreMenu(panel: HTMLElement) {
+  private captionAction() {
     const caption = document.createElement("button");
     caption.type = "button";
     caption.setAttribute("role", "menuitem");
@@ -284,8 +313,12 @@ export class CodeBlockView implements NodeView {
       }
       this.closeMenu();
     });
-    panel.append(caption);
-    if (!available) {
+    return caption;
+  }
+
+  private buildMoreMenu(panel: HTMLElement) {
+    panel.append(this.captionAction());
+    if (!this.canCaption()) {
       const note = document.createElement("p");
       note.textContent = "Choose Notdown to add a caption.";
       panel.append(note);

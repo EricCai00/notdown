@@ -5,6 +5,7 @@ import { EditorState } from "prosemirror-state";
 import { parseNative, serializeNative } from "../../src/markdown-engine/codec.js";
 import {
   defaultSyntax,
+  dialects,
   enabled,
   validSyntax,
   resetExtensions,
@@ -25,6 +26,96 @@ const config = (
   variant: SyntaxConfig["variant"],
   extensions: Record<string, boolean> = {},
 ): SyntaxConfig => ({ version: 1, variant, extensions });
+
+test("splitting the page title preserves file metadata, literal text, empty first rows and undo", () => {
+  for (const { id: variant } of dialects) {
+    const syntax = { ...config(variant), notionVersion: "v2" as const };
+    const empty = new DocumentSession("", syntax);
+    empty.splitPageTitle("Title", "Title", "");
+    const firstBlank = empty.snapshot.source;
+    assert.notEqual(firstBlank, "", variant);
+    const firstCount = empty.snapshot.doc.childCount;
+    empty.splitPageTitle("Title", "Title", "");
+    assert.equal(parseNative(empty.snapshot.source, syntax).childCount, firstCount + 1, variant);
+    assert.ok(empty.undo() && empty.snapshot.source === firstBlank);
+    const signature = new DocumentSession("\uFEFFBody", syntax);
+    const literal = signature.splitPageTitle("Heading---", "Heading", "---");
+    assert.equal(signature.snapshot.doc.child(literal.index).textContent, "---");
+    const edited = EditorState.create({ doc: signature.snapshot.doc }).tr.insertText("X", 1).doc;
+    assert.equal(serializeNative(edited, syntax)[0], "\uFEFF");
+    for (const header of [
+      "---\r\ntitle: Old title\r\nfuture: [a,  b] # keep\r\n---",
+      "% Old title\r\n% Author\r\n% 2026",
+    ]) {
+      const source = header + "\r\n\r\nOriginal body";
+      const session = new DocumentSession(source, syntax);
+      const { index } = session.splitPageTitle("Old title", "Old", " **title**");
+      assert.ok(session.snapshot.source.startsWith(header.replace("Old title", "Old") + "\r\n\r\n"));
+      assert.equal(session.snapshot.doc.child(index).textContent, " **title**");
+      assert.equal(session.snapshot.doc.child(index).firstChild?.marks.length, 0);
+      const { index: blank } = session.splitPageTitle("Old", "Old", "");
+      const reopened = parseNative(session.snapshot.source, syntax);
+      assert.equal(reopened.child(blank).textContent, "");
+      assert.equal(reopened.child(blank + 1).textContent, " **title**");
+      assert.equal(reopened.lastChild?.textContent, "Original body");
+      assert.ok(session.undo() && session.undo());
+      assert.equal(session.snapshot.source, source);
+      assert.ok(session.redo());
+      assert.equal(session.snapshot.titleEdit?.after, "Old");
+    }
+  }
+});
+
+test("joining the first paragraph reverses a title split at the caret and preserves the rest of the file", () => {
+  for (const { id: variant } of dialects) {
+    const syntax = { ...config(variant), notionVersion: "v2" as const };
+    for (const source of ["", "\uFEFFKeep\r\n\r\n\r\nNext", "---\r\ntitle: 左删右\r\nunknown: [a,  b] # keep\r\n---\r\nKeep"]) {
+      const session = new DocumentSession(source, syntax);
+      const split = session.splitPageTitle("左删右", "左", "右", 1);
+      const splitSource = session.snapshot.source;
+      const edit = session.joinPageTitle("左", { index: split.index });
+      assert.equal(edit?.after, "左右", variant);
+      assert.equal(edit.caret, 1);
+      assert.equal(session.snapshot.source, source.replace("title: 左删右", "title: 左右"));
+      assert.ok(session.undo()); assert.equal(session.snapshot.source, splitSource);
+      assert.equal(session.titleEditFor("redo")?.kind, "join");
+      assert.ok(session.redo()); assert.equal(session.snapshot.titleEdit?.after, "左右");
+    }
+    const session = new DocumentSession("Keep", syntax);
+    const emptyHead = session.splitPageTitle("全标题", "New page", "全标题", 0);
+    assert.equal(session.joinPageTitle("New page", { index: emptyHead.index })?.after, "全标题");
+    assert.equal(session.snapshot.source, "Keep");
+
+    const ordinary = new DocumentSession("第一段\r\n\r\n第二段\r\n", syntax);
+    assert.equal(ordinary.joinPageTitle("题", { index: 1 }), undefined);
+    assert.equal(ordinary.joinPageTitle("题", { index: 0 })?.after, "题第一段");
+    assert.equal(ordinary.snapshot.source, "第二段\r\n");
+    const blank = new DocumentSession("Keep", syntax);
+    blank.splitPageTitle("Title", "Title", "");
+    const reopened = new DocumentSession(blank.snapshot.source, syntax);
+    assert.equal(reopened.joinPageTitle("Title")?.after, "Title");
+    assert.equal(reopened.snapshot.source, "Keep");
+  }
+
+  const syntax = config("commonmark");
+  const guarded = new DocumentSession("First\n\nSecond", syntax);
+  assert.throws(() => guarded.joinPageTitle("a".repeat(500)), /500/);
+  assert.equal(guarded.snapshot.source, "First\n\nSecond");
+  for (const source of ["- Child", "# Heading", "![photo](photo.png)", "```\ncode\n```"]) {
+    const session = new DocumentSession(source, syntax);
+    assert.equal(session.joinPageTitle("Title"), undefined, source);
+    assert.equal(session.snapshot.source, source);
+  }
+  for (const tail of ["---\ntitle: Other\n---\nKeep", "% Other\nKeep", "---\ntitle: [\n---\nKeep"]) {
+    const session = new DocumentSession("First\n\n" + tail, syntax);
+    assert.equal(session.joinPageTitle("Title")?.after, "TitleFirst");
+    assert.equal(session.snapshot.source, "\n" + tail);
+  }
+  const separator = new DocumentSession("First\n\n---\n\nKeep", syntax);
+  separator.joinPageTitle("Title");
+  assert.equal(separator.snapshot.source, "---\n\nKeep");
+});
+
 test("native variants change real parsing rules without rewriting source", () => {
   const source =
     "# Title\n\n~~gone~~\n\n- [x] Done\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n";

@@ -2,6 +2,8 @@ import type { ImportProgress } from "./import-progress";
 import { apiUrl } from "./vault-url";
 
 export interface Page {
+  /** Read-only origin metadata; local writes preserve it through the vault. */
+  notionImport?: Record<string, unknown>;
   /** Display-only projection of an unchanged empty imported database title. */
   importedEmptyTitle?: boolean;
   dataSourceTrashed?: boolean;

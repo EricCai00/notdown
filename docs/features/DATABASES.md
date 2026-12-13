@@ -6,6 +6,8 @@
 
 Databases organize ordinary Markdown pages: every record has its own `pages/<page-id>.md`. Table cells and the property editor above the page share the same page properties. Desktop and mobile share database views and resource storage; cross-device use requires experimental [foreground cloud sync](CLOUD-SYNC.md). Notion API import creates local copies and does not write back to Notion.
 
+The desktop/browser **Databases** library opens from the current workspace list after pending edits are saved, then checks disk updates in the background. Opening a specific database reads its latest snapshot directly, without first reloading the entire workspace or waiting for contact refreshes. Background library updates retain the selected Databases/Data sources tab and never replace a mounted database editor.
+
 <a id="创建与编辑"></a>
 
 ## Creating and editing

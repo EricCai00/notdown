@@ -11,6 +11,16 @@ public class VaultFileStoreTest {
     @Rule public TemporaryFolder temporary = new TemporaryFolder();
     private VaultFileStore files;
     private byte[] data(String value) { return value.getBytes(StandardCharsets.UTF_8); }
+    @Test public void attachmentInventoryHashesCurrentBytesAcrossBuffers() throws Exception {
+        String file = "/vaults/main/pages/blob.bin";
+        byte[] contents = new byte[180_000]; new Random(4).nextBytes(contents);
+        files.write(file, contents, true);
+        VaultFileStore.FileDigest first = files.hashFile(file);
+        assertEquals(contents.length, first.size); assertEquals(VaultFileStore.digest(contents), first.hash);
+        contents[66_001] ^= 1; files.write(file, contents, false);
+        assertNotEquals(first.hash, files.hashFile(file).hash);
+        assertThrows(java.io.IOException.class, () -> files.hashFile("/vaults/main/pages"));
+    }
     @Before public void setup() throws Exception {
         files = new VaultFileStore(temporary.getRoot().toPath());
         files.mkdir("/vaults/main/pages", true);

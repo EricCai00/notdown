@@ -1,21 +1,77 @@
+#main:has(> .library--graph) {
+  overflow: hidden;
+}
+.library.library--graph {
+  position: relative;
+  container: vault-graph / inline-size;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+}
+.library--graph > .library-toolbar {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 3;
+  display: flex;
+  gap: 16px;
+  margin: 0;
+  padding: 0 16px;
+  border: 0;
+  pointer-events: none;
+}
+.library--graph .library-toolbar > * {
+  pointer-events: auto;
+  background: #fffffff2;
+  border-radius: 5px;
+}
+.library--graph .library-toolbar .tabs {
+  min-width: 0;
+  gap: 20px;
+}
+.library--graph .library-search {
+  flex-shrink: 0;
+}
+.library--graph .library-search input {
+  width: 150px;
+}
+.library--graph > #library-results {
+  position: absolute;
+  inset: 0;
+}
+.library--graph #library-results > .empty-state {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  margin: 0;
+  padding: 110px 20px;
+}
 .graph-view {
   position: relative;
-  border: 1px solid #ececec;
-  border-radius: 8px;
+  width: 100%;
+  height: 100%;
   background: #fff;
   overflow: hidden;
 }
 .graph-toolbar {
+  position: absolute;
+  top: 56px;
+  right: 16px;
+  z-index: 2;
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 12px 16px;
-  border-bottom: 1px solid #f1f1f1;
+  gap: 8px;
   font-size: 12px;
   color: #777;
 }
 .graph-count {
-  margin-right: auto;
+  color: #777;
+  font-size: 12px;
+}
+.graph-settings {
+  position: relative;
 }
 .graph-toolbar button,
 .graph-settings summary {
@@ -29,12 +85,14 @@
 }
 .graph-settings > div {
   position: absolute;
-  right: 16px;
-  top: 54px;
+  right: 0;
+  top: calc(100% + 8px);
   z-index: 2;
   display: grid;
   gap: 14px;
-  width: min(240px, 80%);
+  width: min(260px, calc(100vw - 32px));
+  max-height: calc(100dvh - 220px);
+  overflow-y: auto;
   padding: 18px;
   border: 1px solid #e7e7e7;
   border-radius: 7px;
@@ -57,7 +115,8 @@
 .graph-view .graph-canvas {
   display: block;
   width: 100%;
-  height: clamp(320px, calc(100dvh - 425px), 900px);
+  height: 100%;
+  outline: none;
   touch-action: none;
   user-select: none;
   cursor: grab;
@@ -87,7 +146,7 @@
   stroke: #d6d6d6;
   stroke-width: 1.3;
 }
-.graph-edge.parent-edge {
+.graph-edge.link-edge {
   stroke-dasharray: 4 4;
 }
 #graph-arrow path {
@@ -116,14 +175,29 @@
   display: none;
 }
 .graph-footer {
+  position: absolute;
+  inset: auto 16px 12px;
   display: flex;
   flex-wrap: wrap;
+  align-items: flex-end;
   justify-content: space-between;
-  gap: 8px;
-  padding: 12px 16px;
+  gap: 8px 20px;
   color: #999;
   font-size: 10px;
   pointer-events: none;
+}
+.graph-overview {
+  display: grid;
+  gap: 6px;
+}
+.graph-overview,
+.graph-footer > #graph-help {
+  background: #ffffffd9;
+  border-radius: 4px;
+}
+.graph-footer > #graph-help {
+  margin-left: auto;
+  text-align: right;
 }
 .graph-footer i {
   display: inline-block;
@@ -134,4 +208,27 @@
 .graph-footer i.dashed {
   border-top-style: dashed;
   margin-left: 12px;
+}
+@container vault-graph (max-width: 640px) {
+  .library--graph > .library-toolbar {
+    flex-wrap: wrap;
+    gap: 0;
+    padding: 0 12px;
+  }
+  .library--graph .library-toolbar .tabs {
+    flex: 1 1 100%;
+    gap: 16px;
+  }
+  .library--graph .library-search {
+    margin-left: auto;
+    padding: 4px 0;
+  }
+  .graph-toolbar {
+    top: 96px;
+    right: 12px;
+  }
+  .graph-footer {
+    right: 12px;
+    left: 12px;
+  }
 }

@@ -4,6 +4,14 @@
 
 **English** · [简体中文](DESKTOP-AND-IMPORT.zh-CN.md)
 
+## Import Notability handwriting
+
+Choose **Import → Import Notability notes** on desktop or in the local web app. Select `.note` files or a backup folder, then **Import copies**. A folder becomes one top-level page with the original directory tree beneath it. Each note creates a page containing one Handwriting block. Identical notes share attachment bytes. Reimporting the same selection preserves edited pages. Modified source files at the same path create new copies. Each import accepts up to 2,000 notes and 80 MiB per file. Uploads run one at a time. If a file fails, already uploaded originals are available in Attachments and the import can be repeated.
+
+Drop a legacy `.note` into the editor or choose **Handwriting** from the `/` menu. Its pages open in a continuous scroll, with a thin line marking each page boundary. The reader draws vector strokes over the archived paper style or the embedded PDF page referenced by each sheet. It reproduces the recognized mint and white papers, horizontal rules and grids. Paper colors, ruling, non-PDF page breaks and stroke widths are approximations. Unknown templates and some placed objects still require the original, available from the filename below the preview. Extracted text and embedded files appear below the ink. Recordings play independently.
+
+Existing local `.note` file blocks open in the same reader. Markdown keeps the attachment reference, so existing pages need no migration. In dialects without media blocks, dropping a note inserts a regular Markdown link.
+
 The current scope is for local use: Windows x64 Electron installation package, vault selection and folder copy import. The editor continues to use a single ProseMirror document and its own Markdown codec; Electron reuses the existing Node service and `createVault` without introducing another set of text storage.
 
 <a id="使用流程"></a>
@@ -75,6 +83,8 @@ npm run test:desktop
 Desktop packaging excludes `node_modules/@capacitor/**`. Mobile-only native packages and generated Android build trees are not desktop runtime dependencies; including them can introduce paths that the Windows updater cannot rename while replacing an older installation.
 
 To install an already-built package, run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/update-desktop.ps1`. The script uses the current package version and registered per-user installation; `-InstallerPath` and `-AppPath` override those paths, `-WhatIf` previews the operation, and `-NoRestart` leaves the updated app closed. It never force-terminates Notdown. It preserves the application profile and vault directories. This is a local update command; it does not check for or download remote releases automatically.
+
+To keep a Windows taskbar pin, pin **Notdown** from the Start menu. The local update command keeps the existing shortcuts when updating the registered installation in place. If a previous reinstall removed the pin, pin it again once.
 
 `tests/unit/markdown-import.test.ts`Covers original text, YAML, links, duplicate imports, partial recovery and HTTP preview submissions. `tests/e2e/import-folder.spec.ts` uses standalone Chrome with a temporary vault. `tests/e2e/desktop.test.ts` uses the isolated Electron user configuration and temporary directory to verify the first library creation, shutdown and save, conflict prevention shutdown, recent directory and multi-library isolation; `NOTDOWN_PACKAGED_EXE` can be set to unpacked exe to verify the actual packaged product.
 

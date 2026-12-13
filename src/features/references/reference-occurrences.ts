@@ -13,9 +13,10 @@ export interface ReferenceOccurrence extends ReferenceOccurrenceTarget {
   internal?: InternalReference;
 }
 
-/** Semantic references only: ordinary URLs, code and opaque examples stay untouched. */
-export function referenceOccurrences(doc: PMNode): ReferenceOccurrence[] {
+/** Imported Notion hyperlinks are references too; other URLs and opaque examples stay untouched. */
+export function referenceOccurrences(doc: PMNode, notionLinks = false): ReferenceOccurrence[] {
   const result: ReferenceOccurrence[] = [], counts = new Map<string, number>();
+  let previousWasMark = false;
   // Footnotes are displayed in reference order, but occurrence IDs follow source order.
   const definitions = new Map<string, { node: PMNode; pos: number }>(), inlineDefinitions = new Map<string, { node: PMNode; pos: number }>();
   const anchored = new Set<string>();
@@ -26,14 +27,17 @@ export function referenceOccurrences(doc: PMNode): ReferenceOccurrence[] {
     }
     if (editorKind(node) === "footnote_anchor") anchored.add(node.attrs.key);
   });
-  const add = (from: number, to: number, label: string, external?: ExternalObservation, internal?: InternalReference) => {
+  const add = (from: number, to: number, label: string, external?: ExternalObservation, internal?: InternalReference, mark = false) => {
     if (!external && (!internal || internal.addressing === "url" || localAssetPath(internal.raw))) return;
     const key = external ? externalKey(external) : `internal:${internal!.syntax}:${internal!.raw}`;
     const previous = result.at(-1);
     // A styled link can span several text nodes but is still one occurrence.
-    if (internal && previous?.internal && previous.key === key && previous.to === from) {
-      previous.to = to; previous.label += label; return;
+    if (mark && previousWasMark && previous?.key === key && previous.to === from) {
+      previous.to = to; previous.label += label;
+      if (previous.external) previous.external.label = previous.label;
+      return;
     }
+    previousWasMark = mark;
     const occurrence = counts.get(key) ?? 0;
     counts.set(key, occurrence + 1);
     result.push({ key, occurrence, from, to, label, external, internal });
@@ -63,8 +67,10 @@ export function referenceOccurrences(doc: PMNode): ReferenceOccurrence[] {
       const label = String(node.attrs.label || node.textContent || "");
       add(pos, pos + node.nodeSize, label, identity ? { ...identity, url: String(url), label } : undefined, nodeReference(node) ?? undefined);
     }
-    for (const mark of node.marks) if (editorKind(mark) === "link" && !mark.attrs.attributes?.download)
-      add(pos, pos + node.nodeSize, node.textContent, undefined, markReference(mark) ?? undefined);
+    for (const mark of node.marks) if (editorKind(mark) === "link" && !Object.hasOwn(mark.attrs.markdownAttrs ?? {}, "download")) {
+      const identity = notionLinks ? externalIdentity(mark.attrs.href) : undefined;
+      add(pos, pos + node.nodeSize, node.textContent, identity ? { ...identity, url: mark.attrs.href, label: node.textContent } : undefined, markReference(mark) ?? undefined, true);
+    }
     node.forEach((child, offset) => visit(child, pos + 1 + offset));
   };
   doc.forEach((node, pos) => visit(node, pos));

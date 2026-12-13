@@ -34,6 +34,40 @@ public class NotdownVaultPlugin extends Plugin {
     private byte[] bytes(String value) { return Base64.decode(value == null ? "" : value, Base64.NO_WRAP); }
     @PluginMethod public void stat(PluginCall call) { execute(call, () -> new JSObject().put("kind", files.kind(call.getString("path")))); }
     @PluginMethod public void read(PluginCall call) { execute(call, () -> new JSObject().put("data", Base64.encodeToString(files.read(call.getString("path")), Base64.NO_WRAP))); }
+    @PluginMethod public void readTexts(PluginCall call) {
+        execute(call, () -> {
+            JSArray paths = call.getArray("paths"), known = call.getArray("known"), entries = new JSArray();
+            if (paths == null || known == null || paths.length() > 64 || paths.length() != known.length())
+                throw new VaultFileStore.StorageException("EINVAL", "Invalid text batch");
+            long payload = 0;
+            for (int i = 0; i < paths.length() && payload < 1024 * 1024; i++) {
+                String path = paths.getString(i);
+                if (!files.kind(path).equals("file")) throw new IOException("Expected a regular text file");
+                byte[] bytes = files.read(path);
+                String hash = VaultFileStore.digest(bytes); JSObject entry = new JSObject().put("hash", hash);
+                if (!hash.equals(known.optString(i))) {
+                    String text = new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
+                    if (text.indexOf('\uFFFD') >= 0 && !java.util.Arrays.equals(bytes, text.getBytes(java.nio.charset.StandardCharsets.UTF_8)))
+                        entry.put("data", Base64.encodeToString(bytes, Base64.NO_WRAP));
+                    else entry.put("text", text);
+                    payload += bytes.length;
+                }
+                entries.put(entry);
+            }
+            return new JSObject().put("entries", entries);
+        });
+    }
+    @PluginMethod public void hashFiles(PluginCall call) {
+        execute(call, () -> {
+            JSArray paths = call.getArray("paths"), entries = new JSArray();
+            if (paths == null || paths.length() > 64) throw new VaultFileStore.StorageException("EINVAL", "Invalid digest batch");
+            for (int i = 0; i < paths.length(); i++) {
+                VaultFileStore.FileDigest entry = files.hashFile(paths.getString(i));
+                entries.put(new JSObject().put("hash", entry.hash).put("size", entry.size));
+            }
+            return new JSObject().put("entries", entries);
+        });
+    }
     @PluginMethod public void list(PluginCall call) {
         execute(call, () -> {
             String directory = call.getString("path"); JSArray entries = new JSArray();

@@ -1,7 +1,7 @@
 import { editorNodeType, isEditorKind } from "../document/node-identity";
 import { isListItem } from "../document/list-items";
 import { Fragment, type Node as PMNode } from "prosemirror-model";
-import { EditorState, NodeSelection, TextSelection, type Command, type Transaction } from "prosemirror-state";
+import { EditorState, NodeSelection, Selection, TextSelection, type Command, type Transaction } from "prosemirror-state";
 import { closeHistory } from "prosemirror-history";
 import {
   InputRule,
@@ -21,6 +21,7 @@ export function itemAtSelection(state: EditorState) {
   for (let depth = state.selection.$from.depth; depth > 0; depth--) {
     if (isEditorKind(state.selection.$from.node(depth), "table_cell")) return null;
     if (isListItem(state.selection.$from.node(depth))) {
+      if (state.selection.$from.index(depth) !== 0) return null;
       return {
         node: state.selection.$from.node(depth),
         pos: state.selection.$from.before(depth),
@@ -80,8 +81,17 @@ function appendTransaction(target: Transaction, change: Transaction): void {
   target.setSelection(change.selection.getBookmark().resolve(target.doc));
 }
 
+function changeTypedListMarker(state: EditorState, start: number, end: number, kind: "list" | "number") {
+  if (!itemAtSelection(state)) return null;
+  const tr = state.tr.delete(start, end);
+  const converted = convertListItem(state.apply(tr), kind);
+  if (!converted) return null;
+  appendTransaction(tr, converted);
+  return tr;
+}
+
 /** Replace a whole typing row, preserving surrounding lists and descendants. */
-export function replaceTypingBlock(state: EditorState, start: number, end: number, nodes: PMNode[], cursorOffset: number): Transaction | null {
+export function replaceTypingBlock(state: EditorState, start: number, end: number, nodes: readonly PMNode[], cursorOffset?: number): Transaction | null {
   const $start = state.doc.resolve(start);
   if (!state.selection.empty || !$start.parent.isTextblock || $start.parent.type.spec.code ||
       start !== $start.start() || end !== $start.end()) return null;
@@ -107,7 +117,8 @@ export function replaceTypingBlock(state: EditorState, start: number, end: numbe
   }
   if (!parent.canReplace(index, index + 1, replacement)) return null;
   tr.replaceWith(from, to, replacement);
-  return tr.setSelection(TextSelection.create(tr.doc, from + cursorOffset));
+  if (cursorOffset !== undefined) return tr.setSelection(TextSelection.create(tr.doc, from + cursorOffset));
+  return tr.setSelection(Selection.near(tr.doc.resolve(from)));
 }
 
 /** Enter after a standalone $$ opens the existing block-equation editor. */
@@ -357,18 +368,27 @@ export function markdownRules(
         },
         { inCodeMark: false },
       ),
+      new InputRule(/^\s*[-+*] $/, (state, _match, start, end) => changeTypedListMarker(state, start, end, "list")),
       wrappingInputRule(/^\s*([-+*]) $/, bullet_list),
       new InputRule(
         /^(\d+|a|i)[.)] $/,
         (state, match, start, end) => {
           if (match[0].includes(")") && !allow("ordered_parenthesis")) return null;
           if (!/^\d+$/.test(match[1]) && match[0].includes(")")) return null;
-          const tr = state.tr.delete(start, end);
-          let wrapped: Transaction | null = null;
-          if (!wrapInList(ordered_list, {
+          const attrs = {
             order: /^\d+$/.test(match[1]) ? Number(match[1]) : 1,
             markerStyle: allow("input_fancy_list") && match[1] === "a" ? "alpha" : allow("input_fancy_list") && match[1] === "i" ? "roman" : "decimal",
-          })(
+          };
+          const converted = changeTypedListMarker(state, start, end, "number");
+          if (converted) {
+            const $row = converted.selection.$from;
+            if (state.selection.$from.node(-2).type !== ordered_list)
+              converted.setNodeMarkup($row.before(-2), undefined, { ...$row.node(-2).attrs, ...attrs });
+            return converted;
+          }
+          const tr = state.tr.delete(start, end);
+          let wrapped: Transaction | null = null;
+          if (!wrapInList(ordered_list, attrs)(
             state.apply(tr), (change) => { wrapped = change; },
           ) || !wrapped) return null;
           appendTransaction(tr, wrapped);

@@ -14,6 +14,7 @@ import { attributesXml, colorStyle } from "../document/notion-syntax";
 import { api } from "../shared/types";
 import { assetInfo } from "../shared/asset-info";
 import { embedSource, isHtmlAsset } from "../document/embed-source";
+import { collapseTouchToolbar } from "../editor/touch-block-toolbar";
 import "./embed.css";
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = "") {
@@ -125,6 +126,7 @@ export class EmbedView implements NodeView {
     }
     toolbar.append(this.html ? this.button("Full screen", Maximize2, () => this.showFullscreen()) : this.button("Open in browser", ArrowUpRight, () => this.openOriginal()));
     const more = this.button("Embed options", Ellipsis, () => this.menu()); more.setAttribute("aria-haspopup", "menu"); toolbar.append(more);
+    collapseTouchToolbar(this.view, toolbar, "Embed actions");
     if (this.html) {
       const header = el("div", "pm-embed-file-header");
       header.append(el("span", "pm-embed-filename", this.filename), toolbar); this.dom.append(header);
@@ -290,7 +292,11 @@ export class EmbedView implements NodeView {
     }
     search.oninput = () => { this.closeSubmenu(); for (const item of dialog.querySelectorAll<HTMLElement>(':scope > button')) item.hidden = !item.textContent!.toLowerCase().includes(search.value.toLowerCase()); this.position(); };
     dialog.addEventListener("keydown", event => {
-      if (event.key === "Escape") { event.preventDefault(); this.close(); this.dom.querySelector<HTMLButtonElement>('[aria-label="Embed options"]')?.focus(); }
+      if (event.key === "Escape") {
+        event.preventDefault(); this.close();
+        const trigger = this.dom.querySelector<HTMLButtonElement>(".pm-touch-block-options") ?? this.dom.querySelector<HTMLButtonElement>('[aria-label="Embed options"]');
+        trigger?.focus();
+      }
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
         event.preventDefault(); const owner = (event.target as HTMLElement).closest('[role="menu"]') || dialog;
         const items = [...owner.querySelectorAll<HTMLButtonElement>(':scope > button:not([hidden])')];

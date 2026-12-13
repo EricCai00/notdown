@@ -39,16 +39,16 @@ test("overlapping client reads use their own baseline and workspace mutations ca
     return structuredClone(response);
   });
   const initial = await client.load();
-  initial[0].body = "unsaved window draft";
+  initial.pages[0].body = "unsaved window draft";
   const slow = client.load();
   const latest = await client.load();
-  assert.equal(latest[0].body, "new");
+  assert.equal(latest.pages[0].body, "new");
   release();
-  assert.equal((await slow)[0].body, a.body);
+  assert.equal((await slow).pages[0].body, a.body);
   await client.load();
   assert.notEqual(tokens[3], tokens[2]);
   const oldServer = new WorkspacePageSnapshots(async () => [a]);
-  assert.deepEqual(await oldServer.load(), [a]);
+  assert.deepEqual(await oldServer.load(), { pages: [a] });
 });
 
 test("HTTP snapshots see exact-byte external edits, metadata, renames, removal, and retain CAS conflicts", async t => {

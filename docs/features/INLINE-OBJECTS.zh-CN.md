@@ -96,7 +96,7 @@ Notdown 中 `[^https://example.com]` 默认是 Notion URL 引文；若正文已�
 
 ## 图片工具栏（2026-09-26）
 
-独立图片和 Figure 共用图片视图：鼠标悬停、键盘聚焦或触屏时显示右上角工具栏，依次为 Alignment、Caption、Crop、Expand、Download、More，不含 Comment。左右手柄拖动改变宽度；聚焦手柄后方向键以 10px 调整，Shift+方向键为 40px。一次拖动为一次撤销操作，Escape 或取消指针操作恢复原尺寸。
+独立图片和 Figure 共用图片操作。安卓端点图片下方的 **•••** 打开操作菜单。桌面端鼠标悬停或键盘聚焦时，右上角显示 Alignment、Caption、Crop、Expand、Download 和 More。拖动左右手柄可以改变宽度。聚焦手柄后，方向键每次调整 10px，Shift+方向键每次调整 40px。一次撤销可还原一次拖动。按 Escape 或取消指针操作会恢复原尺寸。
 
 Caption 沿用轻量编辑面板，Save 提交、Cancel/Escape 放弃。Crop 使用原图上的可移动矩形及四角手柄，支持百分比数值、Original/Square/16:9/4:3 预设、Apply/Cancel；More 中 Reset crop 恢复完整原图。Expand 打开可缩放原图并支持 Escape 关闭。Download 使用资源链接下载（跨源资源是否下载由浏览器与远端响应决定）。More 提供按 URL 换图、复制链接、原始尺寸、重置裁剪和删除；引用式图片换链接需使用 Source，不静默改写引用定义。
 

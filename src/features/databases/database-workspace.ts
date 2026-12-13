@@ -12,7 +12,7 @@ import { installViewOverflow } from "./database-view-overflow";
 import { isPageCoverPath, openPageCoverPicker } from "../pages/page-cover-picker";
 import { renderDatabasePageCover } from "./database-page-cover";
 import "../pages/page-cover-picker.css";
-import { vaultAssetUrl } from "../../shared/vault-url";
+import { assetDisplayUrl } from "../../shared/asset-display";
 import { api, escape as e, type Page } from "../../shared/types";
 import { documentMetadata } from "../metadata/document-metadata";
 import { databaseViewProperties } from "./database-columns";
@@ -51,7 +51,7 @@ import { requestPeople } from "../people/people-client";
 type Pending = { pageId: string; propertyId: string; value: unknown; baseRevision: string; schemaRevision: string; sourceId: string };
 type PresentationDraft = { baseRevision: string; hostRevision?: string; title?: string; icon?: string; cover?: string; coverPosition?: number | null };
 type SourceTitleDraft = { sourceId: string; baseRevision: string; title: string; failed?: boolean };
-type Hooks = { inline?: boolean; vaultKey: string; initialSourceUrl?: string; initialViewId?: string; viewChanged?: () => void; interactionMode?: "desktop" | "touch"; openPage: (id: string) => Promise<unknown>; openDatabase: (id?: string) => Promise<unknown>; changed: (page: Page) => void; createDatabase?: () => Promise<unknown>; createWiki?: () => Promise<unknown> };
+type Hooks = { inline?: boolean; vaultKey: string; initialSourceUrl?: string; initialViewId?: string; viewChanged?: () => void; interactionMode?: "desktop" | "touch"; openPage: (id: string) => Promise<unknown>; openDatabase: (id?: string) => Promise<unknown>; changed: (page: Page) => void; createDatabase?: () => Promise<unknown>; createWiki?: () => Promise<unknown>; saveStatus?(text: string, kind: "" | "pending" | "error"): void };
 const editableTypes: DatabasePropertyType[] = ["text", "number", "checkbox", "date", "select", "multi_select", "status", "url", "email", "phone", "place", "people", "relation"];
 const typeLabels: Record<string, string> = { text: "Text", number: "Number", checkbox: "Checkbox", date: "Date", select: "Select", multi_select: "Multi-select", status: "Status", url: "URL", email: "Email", phone: "Phone", place: "Place", people: "People", relation: "Relation" };
 const own = (value: object, key: string) => Object.prototype.hasOwnProperty.call(value, key);
@@ -302,13 +302,28 @@ export class DatabaseWorkspace {
   };
   private pointerUp = () => { this.pointerDown = false; if (this.rowsNeedRefresh) this.scheduleRows(); };
   get dirty() { return this.sourceSaving || !!(this.menu?.saveOnDismiss && this.menu.dirty) || this.layoutSaving || this.pending.size > 0 || !!this.orderDraft || !!this.widthDraft || !!this.widthSaving || !!this.saving || !!this.peek?.dirty || !!this.presentation || !!this.presentationSaving || !!this.sourceTitle || !!this.sourceTitleSaving; }
-  presentHost(page: Page) {
+  presentHost(page: Page, database?: Database) {
     if (!this.snapshot || page.id !== this.snapshot.hostPage?.id || this.presentation) return;
-    this.snapshot.hostPage = page; this.snapshot.database = { ...this.snapshot.database, title: page.title, icon: page.icon, parent: page.parent };
+    this.snapshot.hostPage = page;
+    this.snapshot.database = database ?? { ...this.snapshot.database, title: page.title, icon: page.icon, parent: page.parent };
     this.refreshPresentation();
   }
   destroy() { this.host.querySelectorAll<HTMLElement>(".database-alternate-layout").forEach(disposeDatabaseLayout); this.resizeCleanup?.(); this.inlineLayoutCleanup?.(); this.viewOverflowCleanup?.(); this.wikiPickerCleanup?.(); this.menu?.destroy(); this.menu = undefined; this.alive = false; document.removeEventListener(externalEntitiesChanged, this.referencesChanged); this.iconCleanup?.(); this.coverPickerCleanup?.(); this.coverCleanup?.(); this.peek?.destroy(); closeOptions?.(); clearTimeout(this.refreshTimer); clearTimeout(this.saveTimer); window.removeEventListener("pointerup", this.pointerUp); window.removeEventListener("pointercancel", this.pointerUp); }
-  private message(text: string) { if (this.alive) { const element = this.host.querySelector<HTMLElement>(".database-message"); if (element) { element.dataset.state = text === "Saved locally" ? "saved" : "active"; setUIText(element, text); element.classList.toggle("is-error", !["Saved locally", "Saving changes…", "Unsaved changes"].includes(text)); } const recovery = this.host.querySelector<HTMLElement>(".database-save-recovery"); if (recovery) recovery.hidden = !this.failed && !this.presentationFailed && !this.sourceTitle?.failed; } }
+  private message(text: string) {
+    if (!this.alive) return;
+    const saved = text === "Saved locally", pending = text === "Saving changes…" || text === "Unsaved changes";
+    const element = this.host.querySelector<HTMLElement>(".database-message");
+    if (element) {
+      element.dataset.state = saved ? "saved" : "active";
+      setUIText(element, text);
+      element.classList.toggle("is-error", !saved && !pending);
+    }
+    const failed = this.failed || this.presentationFailed || !!this.sourceTitle?.failed;
+    const recovery = this.host.querySelector<HTMLElement>(".database-save-recovery");
+    if (recovery) recovery.hidden = !failed;
+    if (failed) this.hooks.saveStatus?.("Database changes need attention", "error");
+    else if (saved || pending) this.hooks.saveStatus?.(text, pending ? "pending" : "");
+  }
   private scheduleSave() {
     clearTimeout(this.saveTimer);
     this.saveTimer = setTimeout(() => { if (this.alive) void this.flush(); }, 600);
@@ -323,9 +338,9 @@ export class DatabaseWorkspace {
     }
     catch { this.message("Browser draft storage is full. Save before leaving this database."); }
   }
-  async load(id?: string) {
+  async load(id?: string, initial?: Database[] | DatabaseSnapshot) {
     if (id) {
-      const snapshot = await api<DatabaseSnapshot>(`/databases/${encodeURIComponent(id)}`);
+      const snapshot = initial && !Array.isArray(initial) && initial.database.id === id ? initial : await api<DatabaseSnapshot>(`/databases/${encodeURIComponent(id)}`);
       if (!this.alive) return;
       if (snapshot.database.trashed) throw new Error("This database is in Trash or its host page no longer exists.");
       this.snapshot = snapshot;
@@ -343,15 +358,14 @@ export class DatabaseWorkspace {
       else if (this.sourceTitle?.failed) this.message("Your data source name draft is preserved. Retry saving or discard the draft and reload.");
       else if (this.pending.size || this.presentation || this.sourceTitle) { this.message("Recovered unsaved edits. Saving…"); this.scheduleSave(); }
     } else {
-      const databases = await api<Database[]>("/databases");
+      const databases = Array.isArray(initial) ? initial : await api<Database[]>("/databases");
       if (!this.alive) return;
-      this.host.innerHTML = `<section class="database-workspace"><header class="database-heading"><div><h1 data-i18n="Databases">Databases</h1><p data-i18n="Organize Markdown pages with shared properties and saved views.">Organize Markdown pages with shared properties and saved views.</p></div><button class="primary-button" data-db-new data-i18n="New database">New database</button></header><div class="database-list">${databases.map(database => `<button data-db-open="${e(database.id)}"><strong>${e(database.title)}</strong><span>${database.dataSourceIds.length} <span data-i18n="data source">data source</span>${database.dataSourceIds.length === 1 ? "" : "s"} →</span></button>`).join("") || `<div class="database-empty"><h2 data-i18n="No databases yet">No databases yet</h2><p data-i18n="Create a database, or import one from Notion using the sidebar.">Create a database, or import one from Notion using the sidebar.</p></div>`}</div></section>`;
+      this.host.innerHTML = `<section class="database-workspace"><header class="database-heading"><div><h1 data-i18n="Databases">Databases</h1><p data-i18n="Organize Markdown pages with shared properties and saved views.">Organize Markdown pages with shared properties and saved views.</p></div><button class="primary-button" data-db-new data-i18n="New database">New database</button></header><div class="database-list"></div></section>`;
+      this.refreshCatalog(databases);
       this.host.querySelector("[data-db-new]")!.addEventListener("click", () => this.newDatabase());
       const newWiki = document.createElement("button"); newWiki.className = "secondary-button"; setUIText(newWiki, "New wiki");
       newWiki.onclick = () => { void (this.hooks.createWiki ? this.hooks.createWiki() : api<DatabaseSnapshot>("/databases", { method: "POST", body: JSON.stringify({ title: "New wiki", kind: "wiki" }) }).then(snapshot => this.hooks.openDatabase(snapshot.database.id))); };
       this.host.querySelector(".database-heading")!.append(newWiki);
-      for (const database of databases) if (isWikiDatabase(database)) setUIText(this.host.querySelector(`[data-db-open="${CSS.escape(database.id)}"] span`)!, "Wiki · Home and page views →");
-      this.host.querySelectorAll<HTMLElement>("[data-db-open]").forEach(button => button.addEventListener("click", () => void this.hooks.openDatabase(button.dataset.dbOpen)));
       const list = this.host.querySelector<HTMLElement>(".database-list")!;
       const catalog = document.createElement("div"); catalog.hidden = true; list.after(catalog);
       const tabs = document.createElement("div"); tabs.className = "database-view-tabs database-catalog-tabs"; tabs.setAttribute("role", "tablist"); setUIAttribute(tabs, "aria-label", "Database library");
@@ -369,6 +383,15 @@ export class DatabaseWorkspace {
       }
       list.before(tabs);
     }
+  }
+  /** Refresh only the library list, preserving the selected catalog tab. */
+  refreshCatalog(databases: Database[]) {
+    if (!this.alive || this.snapshot) return;
+    const list = this.host.querySelector<HTMLElement>(".database-list");
+    if (!list) return;
+    list.innerHTML = databases.map(database => `<button data-db-open="${e(database.id)}"><strong>${e(database.title)}</strong><span>${database.dataSourceIds.length} <span data-i18n="data source">data source</span>${database.dataSourceIds.length === 1 ? "" : "s"} →</span></button>`).join("") || `<div class="database-empty"><h2 data-i18n="No databases yet">No databases yet</h2><p data-i18n="Create a database, or import one from Notion using the sidebar.">Create a database, or import one from Notion using the sidebar.</p></div>`;
+    for (const database of databases) if (isWikiDatabase(database)) setUIText(list.querySelector(`[data-db-open="${CSS.escape(database.id)}"] span`)!, "Wiki · Home and page views →");
+    list.querySelectorAll<HTMLElement>("[data-db-open]").forEach(button => button.addEventListener("click", () => void this.hooks.openDatabase(button.dataset.dbOpen)));
   }
   private newDatabase() {
     if (this.hooks.createDatabase) { void this.hooks.createDatabase(); return; }
@@ -602,14 +625,15 @@ export class DatabaseWorkspace {
     const cover = typeof properties.cover === "string" ? properties.cover : "";
     this.coverPickerCleanup = openPageCoverPicker(anchor, {
       cover,
+      presentation: this.hooks.interactionMode === "touch" ? "sheet" : undefined,
       onSelect: value => { this.coverPickerCleanup = undefined; this.applyCover({ cover: value, coverPosition: null }); },
       onRemove: () => { this.coverPickerCleanup = undefined; this.applyCover({ cover: "", coverPosition: null }); },
-      onUpload: async file => {
+      onUpload: async (file, signal) => {
         const data = await new Promise<string>((resolve, reject) => {
           const reader = new FileReader(); reader.onerror = reject; reader.onload = () => resolve(String(reader.result).split(",")[1]); reader.readAsDataURL(file);
         });
         const uploaded = await api<{ path: string }>("/assets", { method: "POST", body: JSON.stringify({ name: file.name, contentType: file.type, data }) });
-        if (!this.alive) return;
+        if (!this.alive || signal.aborted) return;
         this.coverPickerCleanup = undefined; this.applyCover({ cover: uploaded.path, coverPosition: null });
       },
       onError: error => this.message(error instanceof Error ? error.message : String(error)),
@@ -913,7 +937,7 @@ export class DatabaseWorkspace {
       const section = this.host.querySelector<HTMLElement>(".database-workspace")!; section.classList.add("wiki-collection", "wiki-shell");
       const cover = snapshot.hostPage?.properties?.cover, position = snapshot.hostPage?.properties?.coverPosition;
       if (typeof cover === "string" && isPageCoverPath(cover)) {
-        const image = document.createElement("img"); image.className = "wiki-cover"; image.src = vaultAssetUrl(cover); image.alt = "Wiki cover";
+        const image = document.createElement("img"); image.className = "wiki-cover"; image.src = assetDisplayUrl(cover); image.alt = "Wiki cover";
         image.style.objectPosition = '50% ' + (typeof position === 'number' ? Math.max(0, Math.min(100, position)) : 50) + '%'; section.prepend(image);
       }
       const mount = document.createElement("div"); mount.className = "wiki-picker-mount"; this.host.querySelector(".database-toolbar")!.prepend(mount);

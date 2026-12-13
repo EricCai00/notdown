@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import { createVault, VaultError } from "../../src/vault/vault";
 import { nodeVaultPlatform } from "../../server/vault-platform";
 import { hashBytes } from "../../src/vault/crypto";
-import { MobileAssetLoader } from "../../src/mobile/asset-loader";
+import { MobileAssetLoader, mobileAssetKey } from "../../src/mobile/asset-loader";
 
 async function fixture(t: test.TestContext, count = 30) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "notdown-navigation-"));
@@ -46,6 +46,42 @@ test("mobile reads only the requested Markdown and observes fresh source and met
   assert.equal(fresh.title, "Source override"); assert.equal(fresh.icon, "🌲");
   await assert.rejects(mobile.update(entry.id, { body: "stale draft" }, first.revision), (error: unknown) => error instanceof VaultError && error.status === 409);
   assert.equal((await mobile.listConflicts())[0].proposed.body, "stale draft");
+});
+
+test("the phone builds its drawer and references from one scan and opens a fresh navigation page", async t => {
+  const { root, entries, mobile, desktop, reads } = await fixture(t, 12);
+  const snapshot = await mobile.navigationSnapshot();
+  const bodyReads = reads.filter(file => path.dirname(file) === path.join(root, "pages"));
+  assert.equal(bodyReads.length, 12);
+  assert.deepEqual(snapshot.pages, await desktop.list());
+  assert.deepEqual(snapshot.databases, await desktop.databases.list());
+  const cancelled = new AbortController(); cancelled.abort();
+  await assert.rejects(snapshot.readReferences(cancelled.signal), { name: "AbortError" });
+  snapshot.pages[0].body = "An unsaved window draft";
+  assert.deepEqual(await snapshot.readReferences(), await desktop.externalEntities.list());
+  const page = entries[2];
+  await fs.writeFile(path.join(root, "pages", page.id + ".md"), "New content on disk\n");
+  reads.length = 0;
+  assert.deepEqual((await mobile.navigationPage(page.id)).page, await desktop.get(page.id));
+  assert.equal(reads.filter(file => path.dirname(file) === path.join(root, "pages")).length, 1);
+});
+
+test("record navigation revalidates database files and isolates returned schemas", async t => {
+  const { root, entries, mobile } = await fixture(t, 2);
+  const id = randomUUID(), sourceId = randomUUID(), file = path.join(root, "databases", id + ".json");
+  const definition = { version: 1, kind: "database", id, title: "Records", views: [], dataSources: [
+    { id: sourceId, title: "First", pageIds: [entries[0].id], properties: [{ id: "title", key: "title", name: "Name", type: "title" }] },
+  ] };
+  await fs.mkdir(path.dirname(file), { recursive: true }); await fs.writeFile(file, JSON.stringify(definition));
+  const first = await mobile.navigationPage(entries[0].id);
+  assert.equal(first.source?.title, "First");
+  first.source!.properties[0].name = "Draft";
+  assert.equal((await mobile.navigationPage(entries[0].id)).source?.properties[0].name, "Name");
+  definition.dataSources[0].title = "Other";
+  await fs.writeFile(file, JSON.stringify(definition));
+  assert.equal((await mobile.navigationPage(entries[0].id)).source?.title, "Other");
+  await fs.unlink(file);
+  assert.equal((await mobile.navigationPage(entries[0].id)).source, undefined);
 });
 
 test("mobile lookup falls back for renamed files and refuses unsafe metadata paths", async t => {
@@ -144,5 +180,16 @@ test("missing attachments can be retried without blocking other displays", async
   const loader = new MobileAssetLoader(async () => { if (++attempts === 1) throw new Error("Missing asset"); return new Uint8Array([1]); }, () => {});
   await assert.rejects(loader.load("assets/missing.png"), /Missing asset/);
   await loader.load("assets/missing.png"); assert.match(loader.resolve("/assets/missing.png"), /^blob:/);
+  loader.clear();
+});
+
+test("mobile attachment display handles relative paths and uses the shared upload MIME types", async () => {
+  assert.equal(mobileAssetKey("../assets/a%20b.svg?download=1"), "assets/a b.svg");
+  assert.equal(mobileAssetKey("assets/../private.txt"), undefined);
+  const loader = new MobileAssetLoader(async () => new Uint8Array([1]), () => {});
+  for (const [extension, type] of [["svg", "image/svg+xml"], ["ogg", "audio/ogg"], ["html", "text/html"], ["m4a", "audio/mp4"]]) {
+    await loader.load(`assets/preview.${extension}`);
+    assert.equal((await fetch(loader.resolve(`assets/preview.${extension}`))).headers.get("content-type"), type);
+  }
   loader.clear();
 });

@@ -16,6 +16,10 @@ export function comparePageOrder(a: Pick<OrderedPage, "id" | "sidebarOrder">, b:
   const left = pageOrderKey(a), right = pageOrderKey(b);
   return left < right ? -1 : left > right ? 1 : 0;
 }
+export function pagesInOrder<T extends Pick<OrderedPage, "id" | "sidebarOrder">>(pages: readonly T[]): T[] {
+  return pages.map(page => ({ page, key: pageOrderKey(page) }))
+    .sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0).map(entry => entry.page);
+}
 export function orderBetween(lower: string | null, upper: string | null): string {
   if (lower !== null && upper !== null && lower >= upper) throw new Error("Invalid page order boundaries");
   let prefix = "";

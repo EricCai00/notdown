@@ -54,7 +54,8 @@ async function expectSelectionBounds(page: Page) {
       const left = node.tagName === 'LI' ? node.parentElement!.getBoundingClientRect().left : block.left;
       const height = node.tagName === 'HR' ? Math.max(12, block.height) : block.height;
       const top = block.top - (height - block.height) / 2;
-      return frame ? Math.max(Math.abs(frame.left - left), Math.abs(frame.right - block.right), Math.abs(frame.top - top), Math.abs(frame.height - height)) : Infinity;
+      const listGap = node.tagName === 'LI' && node.nextElementSibling?.classList.contains('pm-block-selected') ? 2 : 0;
+      return frame ? Math.max(Math.abs(frame.left - left), Math.abs(frame.right - block.right), Math.abs(frame.top - top), Math.abs(frame.height - (height - listGap))) : Infinity;
     });
   });
   expect(diffs.length).toBeGreaterThan(0);
@@ -158,7 +159,7 @@ test('example items select like numbered rows and repeated labels retain their n
   await expect(editor.locator('#md-example-foo')).toHaveCount(1);
 });
 
-test('every visible block gets a full blue overlay, including node views, list markers and container backgrounds', async ({ page, request }) => {
+test('selection overlays cover node views and list markers with gaps between selected list items', async ({ page, request }) => {
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
   const note = await open(page, request);

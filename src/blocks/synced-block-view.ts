@@ -1,6 +1,7 @@
 import type { Node as PMNode } from "prosemirror-model";
 import { EditorState } from "prosemirror-state";
 import { closeHistory } from "prosemirror-history";
+import { collapseTouchToolbar } from "../editor/touch-block-toolbar";
 import type { EditorView, NodeView } from "prosemirror-view";
 import { createElement, ArrowDownLeft, ChevronDown, CircleHelp, Copy, Ellipsis, type IconNode } from "lucide";
 import { api, type Page } from "../shared/types";
@@ -45,6 +46,7 @@ export class SyncedBlockView implements NodeView {
   dom = document.createElement("section");
   contentDOM = document.createElement("div");
   private toolbar = document.createElement("div");
+  private touchTrigger?: HTMLButtonElement;
   private locations: HTMLButtonElement;
   private label = document.createElement("span");
   private copy: HTMLButtonElement;
@@ -82,6 +84,8 @@ export class SyncedBlockView implements NodeView {
     this.more.dataset.tooltip = "More options";
     for (const trigger of [this.locations, this.more]) { trigger.setAttribute("aria-haspopup", "menu"); trigger.setAttribute("aria-expanded", "false"); }
     this.toolbar.append(this.locations, this.copy, this.more);
+    this.touchTrigger = collapseTouchToolbar(view, this.toolbar, "Synced block actions");
+    if (this.touchTrigger) this.touchTrigger.before(this.label);
     this.status.className = "pm-synced-status"; this.status.setAttribute("aria-live", "polite");
     this.notice.className = "pm-synced-notice";
     for (const element of [this.toolbar, this.status, this.notice]) element.contentEditable = "false";
@@ -92,7 +96,7 @@ export class SyncedBlockView implements NodeView {
     }, { signal: this.abort.signal });
     this.dom.addEventListener("keydown", event => {
       if (!this.popup) return;
-      if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); const trigger = this.popupTrigger; this.closePopup(); trigger?.focus(); }
+      if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); const trigger = this.touchTrigger ?? this.popupTrigger; this.closePopup(); trigger?.focus(); }
       if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key) && !this.contentDOM.contains(event.target as Node)) {
         event.preventDefault(); event.stopPropagation();
         const items = [...this.popup.querySelectorAll<HTMLElement>('button:not(:disabled), a[href]')];
@@ -229,7 +233,7 @@ export class SyncedBlockView implements NodeView {
       if (!this.disposed && this.dom.isConnected && !this.toolbar.hidden) {
         // The toolbar may have hidden while the user read the help panel.
         this.toolbar.style.visibility = "visible";
-        this.locations.focus({ preventScroll: true });
+        (this.touchTrigger ?? this.locations).focus({ preventScroll: true });
         this.toolbar.style.removeProperty("visibility");
       }
     }, { once: true });

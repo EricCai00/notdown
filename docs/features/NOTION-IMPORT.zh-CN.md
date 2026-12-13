@@ -57,6 +57,8 @@ Token 输入后自动保存在当前设备，下次打开导入对话框时自�
 
 Markdown 是正文基础。页面/数据库 API 读取属性，分页 Block children API 确认真正的子页面和数据库归属。`<page>` 始终是 Child page，Notdown 的 `<page-link>` 始终是 Link to page；相同目标不会改变块类型。`<page-link>` 是 Notdown 扩展，不属于 Notion 官方 v1 或 v2 语法，只在 `syntax.variant: notdown` 下启用。在 Notdown v2 中，嵌套在 Markdown 列表里的页面链接会显示为页面引用，已有导入副本也适用，无需重写源码或重新导入。代码示例和未知容器里的内容保持原样。普通 Markdown 链接和行内提及不会触发无界页面遍历。
 
+[v1 规范](https://developers.notion.com/guides/data-apis/enhanced-markdown)列出的页面块属性是 `url` 和 `color`，载体为 `<page>`；[v2 规范](https://developers.notion.com/guides/data-apis/notion-flavored-markdown)明确将 `<page>` 定义为子页面，两者都没有记录将其变为 Link to page 块的属性。页面提及仍属于行内内容，即使独占一个段落也不改变其类型。官方 `<unknown ... alt="alias" />` 必须依据源块证据恢复，其 URL 指向源块，而不是被链接的页面。不能仅为去掉扩展标签，就把页面链接块替换成提及或子页面。
+
 导入的数据库表格保持源数据的空标题为空，同时保留已存储的回退名称。关联单元格与标题单元格统一使用页面图标和名称样式；未命名的关联目标显示 **New page**。只读说明通过悬停提示和无障碍描述提供，兼容性说明放在 **View settings → Import details** 中，不再显示在单元格内或表格上方。仅有子项开关列配置不代表启用了层级，也不会产生兼容性警告。打开已有导入不会改写页面文件。
 
 v2 的 `<page>`、`<folder>`、`<database>` 同时接受单行和多行标签正文，分栏内也按原块类型显示。标题中的格式标签用于取得可读名称；未修改的原始标题、换行与未知属性保留。此前因多行形式显示为不支持的已导入页面，在使用修复后的应用重新打开时即可识别，不需要重新导入或批量改写正文。
@@ -71,15 +73,15 @@ v2 仍支持反引号行内代码。部分实际 API 响应也返回未列入当
 
 `<mention-page>`、v2 `<mention>`、Link to page 和普通 Markdown 页面链接共用来源 ID 映射：优先连接本批副本；目标不在本批时，连接当前知识库中具有相同 `notionImport.pageId` 的唯一可用页面。匹配不依赖标题，也不选取已删除页面或回收站内页面的后代。
 
-Unimported targets retain their Notion URL in the source and their source ID in preview warnings. Multiple available copies remain ambiguous. The editor shows unresolved internal mentions and object references as gray, non-clickable “Unknown page”, “Unknown user”, “Unknown database”, “Unknown data source” or “Unknown location” labels. Ordinary URL hyperlinks, including Notion URLs, retain their text and normal web navigation without checking whether the destination exists. Mentions and Link to page do not recursively import destinations or change ownership. Notion block anchors in semantic mentions without a local block mapping appear as unknown locations; their original addresses remain available in source mode.
+未导入目标的 Notion URL 保留在源码中，预览警告保留其来源 ID；存在多个可用副本时保持歧义。Notion 导入笔记中的普通 Markdown 页面链接也接入外部引用库：已有唯一来源匹配时打开本地页面，目标缺失或有歧义时保留原链接文字，以灰色、不可跳转的状态显示。已导入的旧笔记同样适用，无需改写 Markdown。未解析的提及与对象引用继续显示“Unknown page”“Unknown user”“Unknown database”“Unknown data source”或“Unknown location”。其他网页链接，以及没有 Notion 导入来源的笔记中的普通 Notion URL，仍按网页链接打开。提及与链接不会递归导入目标，也不会改变页面归属。没有本地块映射的 Notion 块锚点保持为未解析位置，原始地址可在源码模式查看。
 
-Localization changes only new copies in the current import. When a target is imported later, the external reference library resolves existing remote references by source identity. A unique available target restores local navigation without rewriting the original note or changing its revision. Titles alone never establish a match. Trash and its descendants are excluded; multiple copies remain unavailable until a target is explicitly chosen.
+导入时的本地化只修改当前批次的新副本。后续导入目标时，外部引用库按来源身份解析已有引用；唯一可用目标会恢复本地导航，无需改写原笔记或改变其修订号。不会仅凭标题匹配。回收站页面及其后代被排除；存在多个副本时，需要显式选择目标后才能跳转。
 
 ### External references and users
 
 Open **Import → External references** to search names, types and source IDs, inspect resolution status, import batches and current remote references in note bodies/properties. Pages, users, databases, data sources and block locations have separate identities keyed by `notion:<kind>:<source ID>`. `metadata.json.externalEntities` stores source information, batches and explicit local bindings. Reference locations and availability are recomputed from current Markdown, properties, page origins and contacts. Imports extend the registry; existing notes also participate without a bulk content migration.
 
-The panel defaults to unresolved internal references (including ambiguous matches). Enable **Include resolved references** to also see linked references. Local Wiki, Markdown page and location links participate; ordinary web URLs and registry entries with no current references are omitted. **Go to reference** opens the note containing the reference and selects that occurrence in the body, or opens its properties for a property reference. Repeated occurrences have separate buttons. The action goes to the referring text, rather than the linked target. Local link status is computed from current notes without changing their content or adding identity bindings.
+面板默认显示未解析的内部引用（包括有歧义的匹配）。启用 **Include resolved references** 可同时查看已连接引用。本地 Wiki、Markdown 页面和位置链接，以及导入笔记中的 Notion 页面超链接都参与检查；其他网页 URL 和没有当前引用的注册项不显示。**Go to reference** 打开包含引用的笔记并选中正文中的对应位置；属性引用则打开属性面板。同一目标的多次引用各有独立按钮，操作跳到引用所在文字。本地链接状态根据当前笔记计算，不修改内容或增加身份绑定。
 
 Complete user objects with actual names returned by the API create local contacts with `notionUserId`. ID-only partial users remain unknown; no names, emails or permissions are invented, and no user-directory request is made. Later imports with complete profiles, or a new contact carrying the same Notion user ID, can resolve existing mentions. Later imports never overwrite or restore existing contacts, including deleted contacts.
 
@@ -100,7 +102,7 @@ Block API 按页面、嵌套容器分页读取，不为每个代码块单独请�
 | 内容 | 当前处理 |
 | --- | --- |
 | v2 正文 | 支持属性段落/标题、Toggle、列表、分栏、Tabs、表格、Callout、媒体和公式；普通正文按 CommonMark/GFM 结构解析。原文不变时保留字节，编辑后使用 v2 表示。 |
-| v2 行内内容 | 支持格式标签、提及、日期/时间、讨论链接属性与 link-preview 标记。页面提及及普通页面链接优先连接同批副本，也可连接已有的唯一来源副本；未映射的块锚点保留远程。 |
+| v2 行内内容 | 支持格式标签、提及、日期/时间、讨论链接属性与 link-preview 标记。页面提及及普通页面链接优先连接同批副本，也可连接已有的唯一来源副本；缺失目标和未映射的块锚点保持未解析，并保留来源身份。 |
 | Bookmark / Embed / Link preview | 使用 v2 标签与真实目标恢复。富文本 caption 原文保留；当前 caption 编辑器编辑纯文本。Notdown 可保存额外卡片属性；官方模式仅编辑可表达的字段，抓取的网页详情用于预览。第三方服务仍可能拒绝嵌入。 |
 | Template / Button | 可读取内容的旧 `template` 转为 Notdown 模板按钮。桌面版显式读取已复制的 Notion 块后，可恢复完整核验的静态“在按钮下方插入块”动作和模板；其他普通 Button 动作、条件或不完整配置保留来源占位。 |
 | AI block | Notdown 开启桌面缓存补充时，按 Block API 的块 ID、类型和编辑时间核对缓存，恢复已识别的 custom v3 提示词和完整的受支持输出子树，写入现有 `ai-block`。空块同样可恢复。缺失子块、未知内容、带提及的提示词、未知配置或旧缓存保留占位与公开 API 可读内容。模型、Notion AI 运行服务、自动更新不迁移，不自动生成。 |
@@ -123,6 +125,7 @@ Block API 按页面、嵌套容器分页读取，不为每个代码块单独请�
 - Title, text, number, checkbox, date, options, status, URL, email and phone fields are editable. Relation values map same-batch targets; other targets retain their origin and unresolved marker, with later imports or manual bindings resolved at display time. Original rich text remains in the archive.
 - People / Files preserve their source structures and remain read-only. People fields show linked contacts or non-clickable unknown users through the external reference library. Downloaded Files use local URLs and retain their source URLs. No local user accounts are created.
 - Formula / Rollup 保留定义与结果，作为只读快照，不执行 Notion 公式。无法完整获取的聚合不伪造结果。
+- Place 按地点类型导入为只读快照：空地点保持空白，已有名称、地址或经纬度直接显示，不展示 JSON 包装。旧导入中保存为未知属性的 Place 也采用相同显示，不改写文件，未知来源字段继续保留。只读原因通过单元格悬浮提示和无障碍说明提供；视图兼容性说明收在 **导入详情** 中。仅指定子项展开列不表示已启用层级。当 API 未返回表格列配置或手动行序时，不能从字段定义／查询顺序还原，也不会按截图猜测排序。
 - 数据库容器、数据源和视图分别保存。一个数据库可以包含多个数据源；每个可读取的远端视图单独保存名称、身份和数据源绑定，同源视图共享字段及记录，不复制数据。链接视图引用的可访问数据源也按身份去重；直接输入数据源 ID 时，只导入该源及其视图。
 - 空视图名按来源布局显示为 Table、Calendar、Timeline 等，自定义名称原样保留。API 可能把未命名视图返回为 `Untitled`；启用桌面缓存补充后，只有存活记录的视图 ID、所属数据库、账户、工作区和类型精确匹配，才采用缓存确认其存储名称为空。采用的名称及缓存版本归档到 `view-name-recovery/<viewId>.json`，参与批次身份。这些缓存记录没有编辑时间，无法证明云端新鲜度；导入前应先在 Notion 打开来源并等待同步。缓存缺失、歧义或冲突时保留 API 名称。不自动重命名已有 vault；即使来源名称为 Form，不支持的布局仍回退为表格并提示。
 - 视图列表和详情尽量读取并归档。Table、Board、Gallery、List、Calendar、Timeline、Chart、Feed、Map 使用对应本地布局。Map 绑定来源的 Place 字段，导入的 Place 和 Person 值仍为只读快照。保留明确配置的列顺序和可见性；Table 没有列配置时，标题列放在首位，其余按属性名称排序，不使用 schema ID 的顺序。图表配置需要在本地设置。来源视图通过属性 ID 明确标识关联字段时，时间线依赖箭头会显示已有的同源关联，导入关系仍为只读。独立结束日期字段和动态流协作功能只归档，不复现，详见[本地视图能力](DATABASES.zh-CN.md#时间轴图表和动态流)。支持的标题／文本 contains 筛选和标量排序会应用；不支持的筛选／排序整组停用并提示。原始字段、筛选、布局和视图 JSON 保留在归档中。

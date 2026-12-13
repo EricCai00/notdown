@@ -51,7 +51,7 @@ for (const variant of ["notdown", "notion-markdown"] as const) {
     assert.equal(serializeNative(doc, config), expected);
   });
 
-  test(`${variant} resolves unique prior imports, keeps missing and ambiguous targets remote, and never follows mentions`, async () => {
+  test(`${variant} resolves unique prior imports, retains unresolved source identities, and never follows mentions`, async () => {
     const local = stablePageUuid("prior-import-child"), other = stablePageUuid("other-copy");
     const missingUrl = `https://www.notion.so/${missing}`;
     const source = `<mention-page url="${childPath}">Child</mention-page>\n\n<mention url="${remote}">Sibling</mention>\n\n<page-link url="${missingUrl}">Missing</page-link>\n\n[Child](${childPath})\n`;
@@ -135,7 +135,7 @@ for (const variant of ["notdown", "notion-markdown"] as const) {
     assert.equal((await prepare(source, variant)).plan.id, plan.id);
   });
 
-  test(`${variant} keeps missing targets and block anchors usable on Notion without fetching link destinations`, async () => {
+  test(`${variant} preserves missing target and block anchor URLs for deferred resolution without fetching destinations`, async () => {
     const absent = `/p/${missing}?pvs=25`, anchored = `${childPath}#${missing.replace(/-/g, "")}`;
     const source = `[Missing](${absent})\n[Block](${anchored})\n[Remote](${remote})\n`;
     const { plan, calls } = await prepare(source, variant);

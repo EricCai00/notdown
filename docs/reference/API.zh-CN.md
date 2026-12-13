@@ -2,6 +2,10 @@
 
 [English](API.md) · **简体中文**
 
+## 本机助手工具
+
+`POST /api/agent/:tool` 接受相应工具的 JSON 参数，返回结构化结果。桌面桥接程序先验证正在运行的知识库，再发送请求。桌面助手凭据只对已授权的工具有效。编辑器和助手的写入由同一个知识库实例处理。配置、工具名称与版本语义见[本机 AI 助手访问](../features/AGENT-ACCESS.zh-CN.md)。
+
 ## 浏览器知识库管理
 
 `GET /api/pages/:id?active=true` 打开当前可见页面，页面不存在或被回收站隐藏时返回 404。状态接口通过 `capabilities.pageNavigation: 1` 声明支持此读取路径。已有索引的普通页面在正常知识库队列和恢复检查下，使用一次元数据投影读取自身和父级的当前文件字节。数据库成员关系、别名、外部重命名和不确定映射会回退到完整扫描。此接口不刷新无关页面；桌面和浏览器另外刷新概览，不会用后台结果替换当前编辑器的正文或修订号。默认 `GET /api/pages/:id` 保持原行为，供历史和显式回收站预览使用。两种响应均使用 `Cache-Control: no-store`；写入仍执行完整验证并要求 `baseRevision`。
@@ -25,6 +29,8 @@
 ## 设备同步
 
 `GET /api/sync/status`返回连接状态、上次同步时间和冲突计数，不带会话令牌。  `GET /api/sync/vaults` 列出了登录帐户的云笔记本。  `GET /api/sync/conflicts` 返回共享基础、本地和远程快照以供检查。
+
+给 `GET /api/sync/status` 加上 `?pageId=<id>` 可查询已连接笔记本中某个已保存页面。启用同步且当前空闲时，可选的 `page` 字段返回页面的 `id`、本地 `revision` 和 `state`（`pending`、`synced` 或 `conflict`）。检查使用本机已有的云端确认记录与本地资源进行比对。
 
 `GET /api/sync/progress`返回当前进程的 `{ running, progress?, error? }`，无需读取 Vault 文件或联系云。进度包括上传/下载/冲突计数、阶段、可选批次和阶段资源计数、当前资源、可选附件字节计数以及开始/更新时间戳。阶段总计描述的是当前步骤，而不是整个笔记本；他们可能不为人知。最后一个快照在完成或失败后仍然可用，并在下次运行（或断开连接）时重置。进度是可观察的，不会取代持久的同步状态。
 
@@ -133,6 +139,7 @@ Markdown Lab 使用 `GET /api/markdown/capabilities` 报告已安装的 Pandoc �
 | `POST /api/assets`                | `{name,contentType,data}`( `data` 是标准的 base64 )   | 201 `{path,name,contentType}`                                |
 | `GET /api/assets/info?path=assets/...` | — | `{path,name,size}`;仅一个文件，原始名称/大小可为空，无页面/参考扫描 |
 | `GET /api/assets`                 | —                                                    | `{assets,warnings}`;本地文件和引用的缺失路径 |
+| `GET /api/assets?references=false` | — | `{assets,warnings,referencesPending:true}`；不读取页面正文的文件列表，引用数量和缺失引用条目尚待检查 |
 
 附件条目包含 `path` 、 `name` 、 `originalName` （对于未注册的旧文件为空）、 `contentType` 、 `kind` 、 `size` （可为空）、 `addedAt` 、 `modifiedAt` 、 `missing` 和 `references` 。每个引用都用 `pageId`、`title`、`trashed` 和 `locations` 来标识已保存的页面。检查当前Markdown、页面属性、封面、图标和数据库记录文件属性；历史记录和未保存的草稿不计算在内。警告标识无法完全检查的来源。零引用并不表明文件可以安全删除。
 
@@ -161,6 +168,7 @@ Markdown Lab 使用 `GET /api/markdown/capabilities` 报告已安装的 Pandoc �
 | `PUT /api/databases/:id` | `{title?,icon?,cover?,coverPosition?,baseRevision,hostRevision?}` | 更新了 `DatabaseSnapshot` ；至少需要一个展示字段 |
 | `PUT /api/databases/:id/icon` | `{icon,baseRevision,hostRevision?}` | 更新了 `DatabaseSnapshot` ；仅图标别名 |
 | `GET /api/data-sources/:id` | — | `DatabaseDataSource` |
+| `GET /api/data-sources/schemas` | — | 自有数据源处于活动状态的 `DatabaseDataSource[]`，跨关联数据库去重；一次磁盘扫描，`Cache-Control: no-store` |
 | `PUT /api/data-sources/:id` | `{baseRevision,title?,properties?}` | 已更新`DatabaseDataSource` |
 | `GET /api/data-sources?includeTrashed=true` | — | 源摘要，包括可恢复源，以及所有者修订和 `trashed` ；默认列表排除已废弃的来源 |
 | `POST /api/data-sources/:id/move` | `{baseRevision,databaseRevision,targetDatabaseId,targetRevision}` | 原所有者更新的 `DatabaseSnapshot` ；将相同的源传输到活动的普通数据库，在一个 CAS 事务中更新记录父级和链接的所有者引用，保留 Markdown 字节 |

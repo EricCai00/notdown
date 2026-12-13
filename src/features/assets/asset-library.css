@@ -42,7 +42,9 @@
 .attachment-preview > img { display: block; max-width: 100%; max-height: 270px; object-fit: contain; }
 .attachment-preview figure { width: 100%; margin: 0; }
 .attachment-preview :is(video, audio) { display: block; max-width: 100%; width: 100%; max-height: 270px; }
-.attachment-preview :is(iframe, object) { width: 100%; height: 300px; border: 0; background: white; }
+.attachment-preview iframe { width: 100%; height: 300px; border: 0; background: white; }
+.attachment-preview .pm-pdf-preview { --pdf-default-height: 300px; }
+.attachment-preview .pm-pdf-preview > object { background: white; }
 .attachment-preview figcaption { font-size: 12px; padding: 8px; }
 .attachment-preview p { font-size: 13px; color: #787774; padding: 16px; text-align: center; }
 .attachment-file-preview { text-align: center; padding-top: 24px; }

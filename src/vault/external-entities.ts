@@ -10,6 +10,7 @@ import { externalKey, notionId, type ExternalLibrary, type ExternalEntity, type 
 import type { Person } from "../features/people/person";
 
 type Stored = { page: Page; source: string; metadata: Record<string, unknown> };
+export type ExternalReferenceReader = (page: Page) => ReturnType<typeof pageExternalReferences> | Promise<ReturnType<typeof pageExternalReferences>>;
 type RecordValue = ExternalObservation & { importIds?: string[]; binding?: string | null; [key: string]: unknown };
 type Host = {
   root: string; platform: VaultPlatform;
@@ -51,8 +52,9 @@ export function createExternalEntities(host: Host) {
     if (before !== await host.readOptional(filename)) throw new VaultError(409, "Metadata changed while reading external references; refresh before saving.");
     return { before, metadata };
   }
-  async function library(metadata: Record<string, unknown>): Promise<ExternalLibrary> {
-    const stored = [...(await host.scan()).values()], people = await host.people();
+  async function library(metadata: Record<string, unknown>, stored?: Stored[], people?: Person[], signal?: AbortSignal, extract: ExternalReferenceReader = pageExternalReferences): Promise<ExternalLibrary> {
+    stored ??= [...(await host.scan()).values()];
+    people ??= await host.people();
     const hidden = trashedPageIds(stored.map(item => item.page));
     const saved = records(metadata), pagesById = new Map(stored.map(item => [item.page.id, item.page])), peopleById = new Map(people.map(person => [person.id, person]));
     for (const id of referenceCache.keys()) if (!pagesById.has(id)) referenceCache.delete(id);
@@ -69,7 +71,13 @@ export function createExternalEntities(host: Host) {
       return entity;
     };
     for (const value of Object.values(saved)) add(value, value.importIds);
+    let deadline = performance.now() + 8;
     for (const item of stored) {
+      signal?.throwIfAborted();
+      if (performance.now() >= deadline) {
+        await new Promise<void>(resolve => setTimeout(resolve, 0));
+        deadline = performance.now() + 8;
+      }
       const origin = { ...item.metadata, ...documentMetadata(item.source).values }.notionImport as Record<string, unknown> | undefined;
       const id = notionId(origin?.pageId);
       if (id) {
@@ -81,7 +89,10 @@ export function createExternalEntities(host: Host) {
       }
       if (hidden.has(item.page.id)) continue;
       let cached = referenceCache.get(item.page.id);
-      if (!cached || cached.revision !== item.page.revision) { cached = { revision: item.page.revision, found: pageExternalReferences(item.page) }; referenceCache.set(item.page.id, cached); }
+      if (!cached || cached.revision !== item.page.revision) {
+        const found = await extract(item.page); signal?.throwIfAborted();
+        cached = { revision: item.page.revision, found }; referenceCache.set(item.page.id, cached);
+      }
       const found = cached.found;
       if (found.uncertain) warnings.push(`Some references in “${item.page.title}” could not be checked.`);
       for (const observation of found.observations) {
@@ -118,7 +129,15 @@ export function createExternalEntities(host: Host) {
     return { revision: hashBytes(JSON.stringify([records(metadata), result])), entities: result, warnings };
   }
   return {
-    list: () => host.serialize(async () => library(await host.readMetadata())),
+    fromSnapshot: (metadata: Record<string, unknown>, stored: Stored[], people: Person[], signal?: AbortSignal, extract?: ExternalReferenceReader) => library(metadata, stored, people, signal, extract),
+    // Capture authoritative bytes under the vault lock. Parsing this immutable
+    // read snapshot needs no lock and must let destination reads and saves run.
+    list: async (extract?: ExternalReferenceReader) => {
+      const snapshot = await host.serialize(async () => ({
+        metadata: await host.readMetadata(), stored: [...(await host.scan()).values()], people: await host.people(),
+      }));
+      return library(snapshot.metadata, snapshot.stored, snapshot.people, undefined, extract);
+    },
     /** Import observations survive even if their original note is later removed. */
     async registerImportedLocked(plan: ImportPlan) {
       const observations: ExternalObservation[] = [];

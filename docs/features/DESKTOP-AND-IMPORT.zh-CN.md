@@ -2,6 +2,14 @@
 
 [English](DESKTOP-AND-IMPORT.md) · **简体中文**
 
+## 导入 Notability 手稿
+
+在桌面版或本地网页版选择 **导入 → 导入 Notability 笔记**，选中 `.note` 文件或备份目录，再点 **导入副本**。目录会成为一个顶层页面，其下保留原文件夹树。每份笔记生成一个子页面，正文含一个笔迹块。内容相同的原件共用一个附件。重复导入相同选择会保留已编辑的页面；同路径的源文件有变化时生成新副本。单次可选 2000 份，单文件最大 80 MiB。文件逐个上传。如遇失败，先前上传的原件可在附件库中找到，修正后可重新导入。
+
+把传统格式的 `.note` 拖入编辑区，或在 `/` 菜单选择 **笔迹（Handwriting）**。各页默认展开，页与页紧贴，仅用一条细线标出分页位置，可在块内连续滚动。阅读器读取原稿纸张设置，绘制已识别的浅绿纸、白纸、横线或方格，再叠加矢量笔迹。有 PDF 底图的页面按原稿记录的页码显示内嵌 PDF。纸色、格线、普通纸的分页和笔宽为近似还原。未识别的模板及部分排版对象可通过预览下方的文件名下载原稿查看。提取的文字和内嵌附件显示在笔迹下方，录音可独立播放。
+
+已有的本地 `.note` 文件块也会直接显示笔迹。Markdown 沿用原附件引用，无需迁移旧页面。在不支持媒体块的方言中，拖入笔记会插入普通 Markdown 链接。
+
 当前范围为本地使用：Windows x64 Electron 安装包、知识库选择和文件夹复制导入。编辑器继续使用单一 ProseMirror 文档及自有 Markdown codec；Electron 复用现有 Node 服务与 `createVault`，没有引入另一套正文存储。
 
 ## 使用流程
@@ -67,6 +75,8 @@ npm run test:desktop
 Desktop packaging excludes `node_modules/@capacitor/**`. Mobile-only native packages and generated Android build trees are not desktop runtime dependencies; including them can introduce paths that the Windows updater cannot rename while replacing an older installation.
 
 安装已构建的包可运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/update-desktop.ps1`。脚本使用当前包版本和已注册的当前用户安装目录；`-InstallerPath`、`-AppPath` 可指定其他路径，`-WhatIf` 预览操作，`-NoRestart` 在更新后保持应用关闭。脚本不会强制结束 Notdown，并保留应用配置和知识库目录。这是本地更新命令，不会自动检查或下载远程版本。
+
+可在 Windows 开始菜单中将 **Notdown** 固定到任务栏。通过本地更新命令原地更新已注册的安装时，会保留现有快捷方式。如果之前重装时固定项已经消失，重新固定一次即可。
 
 `tests/unit/markdown-import.test.ts` 覆盖原文、YAML、链接、重复导入、部分恢复和 HTTP 预览提交。`tests/e2e/import-folder.spec.ts` 使用独立 Chrome 与临时知识库。`tests/e2e/desktop.test.ts` 使用隔离的 Electron 用户配置与临时目录，验证首次建库、关闭保存、冲突阻止关闭、最近目录和多库隔离；可设置 `NOTDOWN_PACKAGED_EXE` 为解包后的 exe 以验证实际打包产物。
 

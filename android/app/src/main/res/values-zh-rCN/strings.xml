@@ -2,5 +2,11 @@
 <resources>
     <string name="sync_channel">正在同步</string>
     <string name="sync_running">Notdown 正在同步</string>
-    <string name="sync_continue">本次同步会在息屏后继续。</string>
+    <string name="sync_idle">手机处于深度待机，同步可能暂停</string>
+    <string name="sync_preparing">正在检查云端更改</string>
+    <string name="sync_indexed">已核对云端记录 %1$d/%2$d · 其中附件记录 %3$d/%4$d</string>
+    <string name="sync_uploading">正在上传更改 %1$d/%2$d</string>
+    <string name="sync_downloaded">本轮已下载 %1$d 项</string>
+    <string name="sync_scanning">正在检查本地更改</string>
+    <string name="sync_finishing">正在完成同步</string>
 </resources>

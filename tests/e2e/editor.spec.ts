@@ -34,6 +34,54 @@ test("ending a list then Backspace returns to the last item; row-start Backspace
   await save(page, request, note, /- First tail\s+Second/);
 });
 
+test("two Backspaces on an empty nested bullet return to the preceding item", async ({ page, request }) => {
+  const note = await createNote(request, "Nested list keyboard boundaries", [
+    "- First parent",
+    "  - First child",
+    "- Second parent",
+    "  - Previous",
+    "  -",
+    "  - Next",
+    "  -",
+  ].join("\n"));
+  const editor = await openNote(page, note);
+  const parent = editor.locator(":scope > ul > li").nth(1);
+  const items = parent.locator("ul > li > .pm-item-content > p");
+  await expect(items).toHaveText(["Previous", "", "Next", ""]);
+  await items.nth(1).click();
+  await page.keyboard.press("Backspace");
+  await expect(parent.locator(":scope > .pm-item-content > p").filter({ hasText: /^$/ })).toHaveCount(1);
+  await page.keyboard.press("Backspace");
+  await expect(parent.locator("ul")).toHaveCount(1);
+  await expect(items).toHaveText(["Previous", "Next", ""]);
+  await page.keyboard.type(" edited");
+  await expect(items).toHaveText(["Previous edited", "Next", ""]);
+  await expect(editor.locator(":scope > p")).toHaveCount(0);
+  await save(page, request, note, /- Second parent\n +- Previous edited\n +- Next\n +-/);
+  await page.reload();
+  await expect(items).toHaveText(["Previous edited", "Next", ""]);
+});
+
+test("Backspace merges text between nested list items into the preceding item", async ({ page, request }) => {
+  const note = await createNote(request, "Nested paragraph Backspace",
+    "- Parent\n\t- Previous\n\t- **Text**\n\t- Following\n- Tail", "notion-markdown");
+  const editor = await openNote(page, note);
+  const parent = editor.locator(":scope > ul > li").first();
+  const items = parent.locator(":scope > .pm-item-content > ul > li > .pm-item-content > p");
+  await row(page, "Text").click();
+  await page.keyboard.press("Home");
+  await page.keyboard.press("Backspace");
+  await expect(items).toHaveText(["Previous", "Following"]);
+  await page.keyboard.press("Backspace");
+  await expect(items).toHaveText(["PreviousText", "Following"]);
+  await expect(items.first().locator("strong")).toHaveText("Text");
+  await page.keyboard.type("X");
+  await expect(items.first()).toHaveText("PreviousXText");
+  await save(page, request, note, /- Parent\n\t- PreviousX\*\*Text\*\*\n\t- Following\n- Tail/);
+  await page.reload();
+  await expect(items).toHaveText(["PreviousXText", "Following"]);
+});
+
 test("plain text supports nested Tab, Shift Tab, subtree dragging and source reload", async ({
   page,
   request,
@@ -42,6 +90,7 @@ test("plain text supports nested Tab, Shift Tab, subtree dragging and source rel
     request,
     "Text hierarchy",
     "Parent\n\nChild\n\nTail",
+    "notion-markdown",
   );
   const editor = await openNote(page, note);
   await editor
@@ -74,7 +123,7 @@ test("plain text supports nested Tab, Shift Tab, subtree dragging and source rel
     page,
     request,
     note,
-    /Tail\n\n:::nest\nParent\n:::children\nChild edited\n:::endnest/,
+    /Tail\n\nParent\n\tChild edited/,
   );
   await page.reload();
   await expect(page.locator(".pm-nested-block > p")).toHaveText([
@@ -537,6 +586,30 @@ test("Markdown input and Enter create consecutive blocks; Tab and Shift Tab edit
   await expect(page.locator(".pm-document > ul > li")).toHaveCount(2);
 });
 
+for (const format of ["markdown", "notion-markdown"] as const) {
+  test(`${format}: Tab at a list caret keeps the original subitems at the same depth`, async ({ page, request }) => {
+    const indent = format === "markdown" ? "  " : "\t";
+    const source = ["- First", "- Parent", "- Moving", indent + "- Child", indent.repeat(2) + "- Grandchild", "- Tail"].join("\n");
+    const note = await createNote(request, "Single list indentation " + format, source, format);
+    const editor = await openNote(page, note);
+    await row(page, "Moving").click();
+    await page.keyboard.press("Home");
+    await page.keyboard.press("Tab");
+    const top = editor.locator(":scope > ul > li");
+    const items = top.nth(1).locator(":scope > .pm-item-content > ul > li");
+    const heads = items.locator(":scope > .pm-item-content > p");
+    await expect(top.locator(":scope > .pm-item-content > p")).toHaveText(["First", "Parent", "Tail"]);
+    await expect(heads).toHaveText(["Moving", "Child"]);
+    await expect(items.nth(1).locator("li")).toHaveText("Grandchild");
+    await page.keyboard.type("Edited ");
+    await expect(heads).toHaveText(["Edited Moving", "Child"]);
+    await save(page, request, note, /- Parent\n[ \t]+- Edited Moving\n[ \t]+- Child\n[ \t]+- Grandchild\n- Tail/);
+    await page.reload();
+    await expect(heads).toHaveText(["Edited Moving", "Child"]);
+    await expect(items.nth(1).locator("li")).toHaveText("Grandchild");
+  });
+}
+
 test("Markdown task syntax and Enter create separately editable todo rows", async ({
   page,
   request,
@@ -556,6 +629,306 @@ test("Markdown task syntax and Enter create separately editable todo rows", asyn
     .first()
     .check();
   await save(page, request, note, /- \[x\] First task\s+- \[ \] Second task/);
+});
+
+test("task checkboxes become editable again after a source edit rebuilds the page", async ({ page, request }) => {
+  const note = await createNote(request, "Task projection", "- [ ] Existing");
+  const editor = await openNote(page, note);
+  await page.locator('.editing-modes [data-mode="split"]').click();
+  await page.locator(".source-pane .cm-content").click();
+  await page.keyboard.press("Control+End");
+  await page.keyboard.insertText("\n- [x] New task");
+  const tasks = editor.getByRole("checkbox", { name: "Complete to-do" });
+  await expect(tasks).toHaveCount(2);
+  await expect(tasks.nth(1)).toBeEnabled();
+  await tasks.nth(1).uncheck();
+  await tasks.first().check();
+  await save(page, request, note, /- \[x\] Existing\s+- \[ \] New task/);
+  await page.reload();
+  await expect(tasks.first()).toBeChecked();
+  await expect(tasks.nth(1)).not.toBeChecked();
+});
+
+test("mixed tagged list keeps ordinary rows and nested tasks after saving and reopening", async ({ page, request }) => {
+  const response = await request.post("/api/pages", { data: {
+    title: "Mixed tagged list", bodyFormat: "notion-markdown",
+    syntax: { version: 1, variant: "notdown", notionVersion: "v2", extensions: {} },
+    body: '<ul>\n<li>First</li>\n<todo checked="true">Parent\n\n- [x] Nested</todo>\n<li>Last</li>\n</ul>',
+  } });
+  expect(response.status()).toBe(201);
+  const note = await response.json(), editor = await openNote(page, note);
+  const rows = editor.locator(":scope > ul > li");
+  await expect(rows.locator(":scope > .pm-item-content > p")).toHaveText(["First", "Parent", "Last"]);
+  const tasks = rows.nth(1).getByRole("checkbox");
+  await tasks.first().uncheck();
+  await save(page, request, note, /^- First\n- \[ \] Parent\n  - \[x\] Nested\n- Last$/);
+  await page.reload();
+  await expect(tasks).toHaveCount(2);
+  await expect(tasks.first()).not.toBeChecked();
+  await expect(tasks.nth(1)).toBeChecked();
+  await expect(rows).toHaveCount(3);
+});
+
+test("a child page created from a nested slash row stays at that depth and opens the same resource", async ({ page, request }) => {
+  const note = await (await request.post("/api/pages", { data: {
+    title: "Nested pages", syntax: { version: 1, variant: "notdown", notionVersion: "v2", extensions: {} },
+    body: '<todo checked="true">Host</todo>\n\nTail',
+  } })).json();
+  const editor = await openNote(page, note);
+  await row(page, "Host").click();
+  await page.keyboard.press("End");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Tab");
+  await page.keyboard.type("/page");
+  await page.locator('#dialog [data-insert="child"]').click();
+  await expect(page.locator("#page-title")).toHaveValue("New page");
+  const childId = new URL(page.url()).hash.slice("#page/".length);
+  expect((await (await request.get("/api/pages/" + childId)).json()).parent).toBe(note.id);
+  await page.goto("/#page/" + note.id);
+  const entry = editor.locator('[data-pm-node-type="block.child_page"]');
+  const task = editor.locator(":scope > ul > li[data-list-item=task]");
+  await expect(task.locator(':scope > .pm-item-content > [data-pm-node-type="block.child_page"]')).toHaveAttribute("data-page-id", childId);
+  await expect(editor.locator("li")).toHaveCount(1);
+  await expect(editor.locator(":scope > p")).toHaveText(["Tail"]);
+  await expect(entry).toHaveCount(1);
+  await entry.hover();
+  await page.locator(".pm-block-handle.visible").click();
+  await page.keyboard.press("Shift+Tab");
+  await expect(editor.locator(':scope > [data-pm-node-type="block.child_page"]')).toHaveClass(/pm-block-selected/);
+  await page.keyboard.press("Tab");
+  await expect(task.locator(".pm-block-selected")).toHaveAttribute("data-page-id", childId);
+  await page.keyboard.press("Control+s");
+  await expect.poll(() => body(request, note.id)).toContain(childId);
+  await page.reload();
+  await expect(task.locator(":scope > input")).toBeChecked();
+  await expect(task.locator(".child-page-node")).toHaveAttribute("data-page-id", childId);
+  await expect(entry).toHaveCount(1);
+  await entry.click();
+  await expect(page).toHaveURL(new RegExp(childId + "$"));
+  await expect(page.locator("#page-title")).toHaveValue("New page");
+});
+
+test("a child page can move under a paragraph and out again with its following sibling preserved", async ({ page, request }) => {
+  const note = await (await request.post("/api/pages", { data: {
+    title: "Child under text", syntax: { version: 1, variant: "notion-markdown", notionVersion: "v1", extensions: {} },
+  } })).json();
+  const child = await (await request.post("/api/pages", { data: { title: "Owned page", parent: note.id, body: "Child content" } })).json();
+  const current = await (await request.get("/api/pages/" + note.id)).json();
+  const source = 'Host\n\n<page url="#page/' + child.id + '">Owned page</page>\n\nSibling\n\nTail';
+  expect((await request.put("/api/pages/" + note.id, { data: { body: source, baseRevision: current.revision } })).ok()).toBeTruthy();
+  const editor = await openNote(page, note);
+  const entry = editor.locator('[data-pm-node-type="block.child_page"]');
+  await entry.hover();
+  await page.locator(".pm-block-handle.visible").click();
+  await page.getByRole("menuitem", { name: /^Indent/ }).click();
+  const group = editor.locator(".pm-nested-block");
+  await expect(group.locator(":scope > .child-page-node")).toHaveAttribute("data-page-id", child.id);
+  await editor.getByText("Sibling", { exact: true }).click();
+  await page.keyboard.press("Tab");
+  await expect(group.locator(":scope > p")).toHaveText(["Host", "Sibling"]);
+  await entry.hover();
+  await page.locator(".pm-block-handle.visible").click();
+  await page.getByRole("menuitem", { name: /^Outdent/ }).click();
+  await expect(editor.locator(":scope > .child-page-node")).toHaveAttribute("data-page-id", child.id);
+  await expect(group.locator(":scope > p")).toHaveText(["Host", "Sibling"]);
+  await page.keyboard.press("Control+z");
+  await expect(group.locator(".child-page-node")).toHaveAttribute("data-page-id", child.id);
+  await page.keyboard.press("Control+s");
+  await expect.poll(() => body(request, note.id)).toContain("\t<page");
+  await page.reload();
+  await expect(group.locator(".child-page-node")).toHaveAttribute("data-page-id", child.id);
+  expect((await (await request.get("/api/pages/" + child.id)).json()).body).toBe("Child content");
+});
+
+test("dragging a real child page into a bullet inside a to-do keeps its identity across reload", async ({ page, request }) => {
+  const note = await (await request.post("/api/pages", { data: {
+    title: "Drag a child page", syntax: { version: 1, variant: "notdown", notionVersion: "v2", extensions: {} },
+  } })).json();
+  const child = await (await request.post("/api/pages", { data: { title: "Nested resource", parent: note.id } })).json();
+  const current = await (await request.get("/api/pages/" + note.id)).json();
+  const source = '<todo checked="true">Host\n\n<ul>\n<li>Middle</li>\n</ul></todo>\n\n<page url="#page/' + child.id + '">Nested resource</page>\n\nTail';
+  expect((await request.put("/api/pages/" + note.id, { data: { body: source, baseRevision: current.revision } })).ok()).toBeTruthy();
+  const editor = await openNote(page, note);
+  await editor.locator(":scope > .child-page-node").hover();
+  await page.locator(".pm-block-handle.visible").dragTo(row(page, "Middle"), { targetPosition: { x: 70, y: 9 } });
+  const entry = editor.locator('li[data-list-item=task] li[data-list-item=bullet] > .pm-item-content > [data-pm-node-type="block.child_page"]');
+  await expect(entry).toHaveAttribute("data-page-id", child.id);
+  await page.keyboard.press("Control+s");
+  await expect.poll(() => body(request, note.id)).not.toBe(source);
+  await page.reload();
+  await expect(entry).toHaveAttribute("data-page-id", child.id);
+  await expect(editor.locator(".child-page-node")).toHaveCount(1);
+  await expect(editor.getByRole("checkbox")).toBeChecked();
+  await entry.click();
+  await expect(page.locator("#page-title")).toHaveValue(child.title);
+});
+
+test("Tab across tagged lists and typed markers create a task, bullet and nested task", async ({ page, request }) => {
+  const response = await request.post("/api/pages", { data: {
+    title: "Alternating rows", bodyFormat: "notion-markdown",
+    syntax: { version: 1, variant: "notdown", notionVersion: "v2", extensions: {} },
+    body: '<todo checked="true">Parent</todo>\n\n<ul>\n<li>Middle</li>\n</ul>',
+  } });
+  const note = await response.json(), editor = await openNote(page, note);
+  await row(page, "Middle").click();
+  await page.keyboard.press("End");
+  await page.keyboard.press("Tab");
+  const parent = editor.locator(":scope > ul > li[data-list-item=task]");
+  const middle = parent.locator(":scope > .pm-item-content > ul > li[data-list-item=bullet]");
+  const child = middle.locator(":scope > .pm-item-content > ul > li[data-list-item=task]");
+  await expect(middle).toHaveText("Middle");
+  await expect(middle).toHaveCSS("list-style-type", "disc");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Tab");
+  await page.keyboard.type("[] Child");
+  await expect(child).toHaveText("Child");
+  // Enter inherits the checkbox. A typed bullet changes only the new row.
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("- Sibling");
+  await expect(middle.locator("li[data-list-item=bullet]")).toHaveText("Sibling");
+  await child.getByRole("checkbox").check();
+  await page.keyboard.press("Control+s");
+  await expect.poll(() => body(request, note.id)).toContain("Sibling");
+  await page.reload();
+  await expect(parent.locator(":scope > input")).toBeChecked();
+  await expect(child.getByRole("checkbox")).toBeChecked();
+  await expect(middle.locator("li[data-list-item=bullet]")).toHaveText("Sibling");
+});
+
+test("Delete from a nested bullet joins the following paragraph in one press", async ({ page, request }) => {
+  const source = "<ul>\n<li>Parent\n\n- Child\n\n**Next**\n\n- Last</li>\n</ul>";
+  const response = await request.post("/api/pages", { data: {
+    title: "Forward join", bodyFormat: "notion-markdown",
+    syntax: { version: 1, variant: "notdown", notionVersion: "v2", extensions: {} }, body: source,
+  } });
+  const note = await response.json(), editor = await openNote(page, note);
+  await row(page, "Child").click();
+  await page.keyboard.press("End");
+  await page.keyboard.press("Delete");
+  await expect(row(page, "ChildNext").locator("strong")).toHaveText("Next");
+  await page.keyboard.press("Control+z");
+  await expect(row(page, "Child")).toBeVisible();
+  await expect(editor.locator("strong")).toHaveText("Next");
+  await row(page, "Child").click();
+  await page.keyboard.press("End");
+  await page.keyboard.press("Delete");
+  await page.keyboard.type("X");
+  await expect(row(page, "ChildXNext")).toBeVisible();
+  await save(page, request, note, /ChildX\*\*Next\*\*/);
+  await page.reload();
+  await expect(editor.locator("li li > .pm-item-content > p")).toHaveText(["ChildXNext", "Last"]);
+});
+
+test("title Enter moves literal text to the first paragraph and inserts an empty first block at the end", async ({ page, request }) => {
+  const note = await createNote(request, "Title**suffix**", "- Original", "notion-markdown");
+  const editor = await openNote(page, note), title = page.locator("#page-title");
+  await title.focus();
+  await title.evaluate((field: HTMLTextAreaElement) => field.setSelectionRange(5, 5));
+  await page.keyboard.press("Enter");
+  await expect(title).toHaveValue("Title");
+  const first = editor.locator(":scope > p").first();
+  await expect(first).toHaveText("**suffix**");
+  await expect(first.locator("strong")).toHaveCount(0);
+  await expect(editor).toBeFocused();
+  await page.keyboard.press("Control+z");
+  await expect(title).toHaveValue("Title**suffix**");
+  await expect(editor.locator(":scope > p")).toHaveCount(0);
+  await page.keyboard.press("Control+Shift+z");
+  await expect(title).toHaveValue("Title");
+  await title.press("End");
+  await page.keyboard.press("Enter");
+  await expect(editor.locator(":scope > p")).toHaveText(["", "**suffix**"]);
+  await save(page, request, note, /^<empty-block\/>/);
+  await page.reload();
+  await expect(title).toHaveValue("Title");
+  await expect(editor.locator(":scope > p")).toHaveText(["", "**suffix**"]);
+  await expect(row(page, "Original")).toBeVisible();
+});
+
+test("Backspace rejoins a split title at the caret, supports undo and redo, and Enter still makes paragraphs", async ({ page, request }) => {
+  const note = await createNote(request, "小标题末段", "Keep\r\n\r\n- Child\r\n", "notion-markdown");
+  const editor = await openNote(page, note), title = page.locator("#page-title");
+  await title.focus();
+  await title.evaluate((field: HTMLTextAreaElement) => field.setSelectionRange(3, 3));
+  await page.keyboard.press("Enter");
+  await expect(editor.locator(":scope > p").first()).toHaveText("末段");
+  await page.keyboard.press("Backspace");
+  await expect(title).toBeFocused();
+  await expect(title).toHaveValue("小标题末段");
+  expect(await title.evaluate((field: HTMLTextAreaElement) => [field.selectionStart, field.selectionEnd])).toEqual([3, 3]);
+  await expect(editor.locator(":scope > p")).toHaveText(["Keep"]);
+  await page.keyboard.press("Control+z");
+  await expect(title).toHaveValue("小标题");
+  await expect(editor).toBeFocused();
+  await expect(editor.locator(":scope > p")).toHaveText(["末段", "Keep"]);
+  await page.keyboard.press("Control+Shift+z");
+  await expect(title).toBeFocused();
+  await expect(title).toHaveValue("小标题末段");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Enter");
+  await expect(title).toHaveValue("小标题");
+  await expect(editor.locator(":scope > p")).toHaveText(["", "末段", "Keep"]);
+  await expect(row(page, "Child")).toBeVisible();
+});
+
+test("title Delete and first-paragraph Backspace join existing text after reload and preserve file metadata", async ({ page, request }) => {
+  const header = '---\r\ntitle: Head\r\nunknown: [x,  y] # keep\r\n---';
+  const note = await createNote(request, "Head", header + "\r\n\r\nOne\r\n\r\nTwo\r\n\r\n- Tail\r\n");
+  const editor = await openNote(page, note), title = page.locator("#page-title");
+  await title.focus(); await page.keyboard.press("End"); await page.keyboard.press("Delete");
+  await expect(title).toHaveValue("HeadOne");
+  expect(await title.evaluate((field: HTMLTextAreaElement) => field.selectionStart)).toBe(4);
+  await page.keyboard.press("Control+s");
+  await expect.poll(() => body(request, note.id)).toBe(header.replace("Head", "HeadOne") + "\r\n\r\nTwo\r\n\r\n- Tail\r\n");
+  await page.reload();
+  await editor.getByText("Two", { exact: true }).click(); await page.keyboard.press("Home");
+  await page.keyboard.press("ArrowRight"); await page.keyboard.press("Backspace");
+  await expect(title).toHaveValue("HeadOne");
+  await expect(editor.getByText("wo", { exact: true })).toBeVisible();
+  await page.keyboard.press("Backspace");
+  await expect(title).toBeFocused(); await expect(title).toHaveValue("HeadOnewo");
+  await page.keyboard.press("Control+s");
+  await expect.poll(() => body(request, note.id)).toBe(header.replace("Head", "HeadOnewo") + "\r\n\r\n- Tail\r\n");
+  await page.reload(); await expect(title).toHaveValue("HeadOnewo");
+  await expect(row(page, "Tail")).toBeVisible();
+});
+
+test("source Backspace at the split title boundary restores the file and caret", async ({ page, request }) => {
+  const note = await createNote(request, "Title**suffix**", "Keep", "notion-markdown");
+  await openNote(page, note); await page.locator('.editing-modes [data-mode="source"]').click();
+  const source = page.locator(".source-pane .cm-content"), title = page.locator("#page-title");
+  await title.focus(); await title.evaluate((field: HTMLTextAreaElement) => field.setSelectionRange(5, 5));
+  await page.keyboard.press("Enter"); await expect(source).toBeFocused();
+  await page.keyboard.press("Backspace");
+  await expect(title).toHaveValue("Title**suffix**"); await expect(title).toBeFocused();
+  expect(await title.evaluate((field: HTMLTextAreaElement) => field.selectionStart)).toBe(5);
+  await expect(source).toHaveText("Keep");
+  await page.keyboard.press("Control+z"); await expect(source).toBeFocused();
+  await expect(title).toHaveValue("Title");
+});
+
+test("title Enter in Split captures pending source and keeps YAML ahead of the new paragraph", async ({ page, request }) => {
+  const header = '---\r\ntitle: HeadCutTail\r\nfuture: [x,  y] # keep\r\n---';
+  const note = await createNote(request, "HeadCutTail", header + "\r\n\r\nBody", "markdown");
+  const editor = await openNote(page, note);
+  await page.locator('.editing-modes [data-mode="split"]').click();
+  const source = page.locator(".source-pane .cm-content");
+  await source.click();
+  await page.keyboard.press("Control+End");
+  await page.keyboard.insertText(" edited");
+  const title = page.locator("#page-title");
+  await title.focus();
+  await title.evaluate((field: HTMLTextAreaElement) => {
+    field.setSelectionRange(4, 7);
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true }));
+  });
+  await expect(title).toHaveValue("HeadCutTail");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("New ");
+  await expect(title).toHaveValue("Head");
+  await expect(editor.locator(":scope > p")).toHaveText(["New Tail", "Body edited"]);
+  await page.keyboard.press("Control+s");
+  await expect.poll(() => body(request, note.id)).toBe(header.replace("HeadCutTail", "Head") + "\r\n\r\nNew Tail\r\n\r\nBody edited");
 });
 
 test("dragging a nested todo moves only that child and retains its own subtree", async ({
@@ -618,12 +991,11 @@ test("page mentions and child pages stay visual when the cursor passes them", as
   page,
   request,
 }) => {
-  const target = await createNote(request, "Linked page", "Target content");
-  const note = await createNote(
-    request,
-    "Visual page references",
-    `Before [[${target.id}|Linked page]] after [Example](https://example.com).\n\n::page{id="${target.id}"}\n`,
-  );
+  const note = await createNote(request, "Visual page references");
+  const target = await (await request.post("/api/pages", { data: { title: "Linked page", parent: note.id, body: "Target content" } })).json();
+  const parent = await (await request.get("/api/pages/" + note.id)).json();
+  const source = `Before <mention-page url="#page/${target.id}">Linked page</mention-page> after [Example](https://example.com).\n\n<page url="#page/${target.id}">Linked page</page>\n`;
+  expect((await request.put("/api/pages/" + note.id, { data: { body: source, baseRevision: parent.revision } })).ok()).toBeTruthy();
   const editor = await openNote(page, note);
   await expect(editor.locator(".page-mention")).toContainText("Linked page");
   await expect(editor.locator(".child-page-node")).toContainText("Linked page");
@@ -645,10 +1017,7 @@ test("page mentions and child pages stay visual when the cursor passes them", as
     fullPage: true,
   });
   await page.keyboard.press("Control+e");
-  await expectSource(
-    page,
-    `Before [[${target.id}|Linked page]] after [Example](https://example.com).\n\n::page{id="${target.id}"}\n`,
-  );
+  await expectSource(page, source);
 });
 
 test("the six-dot menu can duplicate and delete a nested block without changing its parent", async ({
@@ -797,6 +1166,67 @@ for (const side of ["left", "right"] as const) {
   });
 }
 
+for (const atStart of [true, false]) {
+  test(`Tab indents a partial text selection across list items ${atStart ? "at the start of a sublist" : "after a preceding item"}`, async ({ page, request }) => {
+    const source = ["- Parent", ...(atStart ? [] : ["\t- Anchor"]), "\t- First", "\t- Second", "\t- Third", "- Tail"].join("\n");
+    const note = await createNote(request, "Text range list indentation", source, "notion-markdown");
+    const editor = await openNote(page, note);
+    const items = editor.locator(":scope > ul > li").first().locator(":scope > .pm-item-content > ul > li");
+    const first = row(page, "First");
+    await first.click();
+    await first.evaluate((start, reverse) => {
+      const end = Array.from(document.querySelectorAll(".pm-document li p")).find(node => node.textContent === "Third")!;
+      const selection = window.getSelection()!;
+      if (reverse) selection.setBaseAndExtent(end.firstChild!, 2, start.firstChild!, 2);
+      else selection.setBaseAndExtent(start.firstChild!, 2, end.firstChild!, 2);
+    }, !atStart);
+    await page.keyboard.press("Tab");
+    await expect(items).toHaveCount(1);
+    const children = items.first().locator(":scope > .pm-item-content > ul > li > .pm-item-content > p");
+    await expect(children).toHaveText(atStart ? ["Second", "Third"] : ["First", "Second", "Third"]);
+    expect(await page.evaluate(() => {
+      const selection = window.getSelection()!;
+      return [selection.anchorNode?.textContent, selection.anchorOffset, selection.focusNode?.textContent, selection.focusOffset];
+    })).toEqual(atStart ? ["First", 2, "Third", 2] : ["Third", 2, "First", 2]);
+    await save(page, request, note, atStart
+      ? /- Parent\n\t- First\n\t\t- Second\n\t\t- Third\n- Tail/
+      : /- Parent\n\t- Anchor\n\t\t- First\n\t\t- Second\n\t\t- Third\n- Tail/);
+    await page.keyboard.press("Control+z");
+    await expect(items).toHaveCount(atStart ? 3 : 4);
+  });
+}
+
+test("Tab indents selected list items together and keeps their descendants", async ({ page, request }) => {
+  const source = "- Parent\n- [x] First\n- Second\n  - Child\n- Tail";
+  const note = await createNote(request, "Selected list indentation", source);
+  const editor = await openNote(page, note);
+  await row(page, "Tail").click();
+  const first = (await row(page, "First").boundingBox())!;
+  const child = (await row(page, "Child").boundingBox())!;
+  const bounds = (await editor.boundingBox())!;
+  await page.mouse.move(bounds.x - 65, first.y + 1);
+  await page.mouse.down();
+  await page.mouse.move(first.x + 160, child.y + child.height - 1, { steps: 12 });
+  await page.mouse.up();
+  await expect(editor.locator(".pm-block-selected")).toHaveCount(2);
+
+  const top = editor.locator(":scope > ul > li");
+  const items = top.first().locator(":scope > .pm-item-content > ul > li");
+  await page.keyboard.press("Tab");
+  await expect(top).toHaveText(["ParentFirstSecondChild", "Tail"]);
+  await expect(items).toHaveText(["First", "SecondChild"]);
+  await expect(items.first()).toHaveAttribute("data-checked", "true");
+  await expect(items.last().locator("li")).toHaveText("Child");
+  await expect(editor.locator(".pm-block-selected")).toHaveCount(2);
+  await page.keyboard.press("Shift+Tab");
+  await expect(top).toHaveText(["Parent", "First", "SecondChild", "Tail"]);
+  await page.keyboard.press("Control+z");
+  await expect(items).toHaveText(["First", "SecondChild"]);
+  await save(page, request, note, /- Parent\n +\- \[x\] First\n +- Second\n +- Child\n- Tail/);
+  await page.reload();
+  await expect(items).toHaveText(["First", "SecondChild"]);
+});
+
 test("marquee moves todo rows with descendants and plus inserts a sibling todo", async ({
   page,
   request,
@@ -921,7 +1351,7 @@ test("plus aligns icons and opens searchable insertion; block menu identifies th
   await expect(page.locator(".inline-slash")).toHaveCount(0);
   await editor.locator("h3").hover({ position: { x: 160, y: 12 } });
   await plus.click();
-  await page.getByRole("dialog", { name: "Choose block type" }).getByRole("option", { name: /^Paragraph / }).click();
+  await page.getByRole("dialog", { name: "Choose block type" }).getByRole("option", { name: /^Paragraph\b/ }).click();
   await page.keyboard.type("Plain block");
   await expect(editor.locator(":scope > p")).toHaveText([
     "Plain block",

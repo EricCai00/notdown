@@ -1,6 +1,11 @@
 declare global {
   interface Window {
     notdownDesktop?: {
+      agentAccess?: {
+        get(): Promise<"off" | "read" | "write">;
+        set(mode: "off" | "read" | "write"): Promise<"off" | "read" | "write">;
+        copy(format: "codex" | "mcp"): Promise<void>;
+      };
       uiLanguage?: {
         get(): Promise<"en" | "zh-CN" | null>;
         set(value: "en" | "zh-CN"): Promise<void>;

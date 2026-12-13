@@ -22,6 +22,94 @@ async function topMenu(page: Page) {
   await page.locator("#page-options > summary").click();
   return page.locator("#page-options [role=menu]");
 }
+
+test("the page star saves pending input and follows Favorites across pages and reloads", async ({ page, request }) => {
+  const note = await create(request, "Star this draft"), other = await create(request, "Another page");
+  await page.goto(`/#page/${note.id}`);
+  const star = page.locator('.top-actions [data-action="toggle-favorite"]');
+  const favorite = page.locator(`#favorite-pages [data-open="${note.id}"]`);
+  await expect(star).toHaveAccessibleName("Add to Favorites");
+  await expect(star).toHaveAttribute("aria-pressed", "false");
+  await page.locator("#editor .pm-document").fill("Keep this edit when starring");
+  await star.click();
+  await expect(star).toHaveAttribute("aria-pressed", "true");
+  await expect(favorite).toBeVisible();
+  const saved = await (await request.get(`/api/pages/${note.id}`)).json();
+  expect(saved.favorite).toBe(true);
+  expect(saved.body).toContain("Keep this edit when starring");
+  await page.locator(`#page-tree [data-open="${other.id}"]`).click();
+  await expect(star).toHaveAttribute("aria-pressed", "false");
+  await favorite.click();
+  await page.waitForURL(`**/#page/${note.id}`);
+  await page.reload();
+  await expect(star).toHaveAccessibleName("Remove from Favorites");
+  await (await topMenu(page)).getByRole("menuitem", { name: "Remove from Favorites" }).click();
+  await expect(star).toHaveAttribute("aria-pressed", "false");
+  await expect(favorite).toHaveCount(0);
+  await page.setViewportSize({ width: 320, height: 700 });
+  await star.focus();
+  await star.press("Space");
+  await expect(star).toHaveAttribute("aria-pressed", "true");
+  await expect(star.locator("svg")).not.toHaveCSS("fill", "none");
+  await page.goto("/#vault/gallery");
+  await expect(star).toBeHidden();
+});
+
+test("compact page actions expose local and cloud status on a narrow Chinese toolbar", async ({ page, request }, info) => {
+  await page.addInitScript(() => localStorage.setItem("notdown-ui-language", "zh-CN"));
+  const note = await create(request, "顶栏状态");
+  await page.setViewportSize({ width: 320, height: 740 });
+  await page.goto(`/#page/${note.id}`);
+  const status = page.locator("#page-status > summary");
+  await expect(status).toHaveAccessibleName("已保存到本地 · 未连接云同步");
+  await expect(status).toBeVisible();
+  await expect(page.locator("#source-file-options > summary")).toHaveText("");
+  await expect(page.locator("#page-view-switcher > summary")).toHaveText("");
+  await status.press("Enter");
+  const panel = page.locator(".page-status-panel");
+  await expect(panel.locator("#save-status")).toBeVisible();
+  await expect(panel.locator("#page-sync-status")).toHaveText("未连接云同步");
+  const bounds = (await panel.boundingBox())!;
+  expect(bounds.x).toBeGreaterThanOrEqual(0);
+  expect(bounds.x + bounds.width).toBeLessThanOrEqual(320);
+  await page.screenshot({ path: info.outputPath("page-status-narrow.png") });
+  await status.press("Escape");
+  await expect(status).toBeFocused();
+  await status.click();
+  await panel.getByRole("button", { name: "同步与历史" }).click();
+  await expect(page.locator("#settings-sync-title")).toBeFocused();
+});
+
+test("a delayed cloud acknowledgement cannot mark another page or a failed draft as synced", async ({ page, request }) => {
+  const first = await create(request, "First sync status"), second = await create(request, "Second sync status");
+  let release!: () => void, started!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const reading = new Promise<void>(resolve => { started = resolve; });
+  await page.route("**/api/sync/status?*", async route => {
+    const id = new URL(route.request().url()).searchParams.get("pageId");
+    if (id === first.id) { started(); await gate; }
+    const saved = id === first.id ? first : second;
+    await route.fulfill({ json: { signedIn: true, enabled: true, vaultId: "test", running: false, nextSyncAt: Date.now() + 60000,
+      page: { id, revision: saved.revision, state: saved === first ? "synced" : "pending" } } });
+  });
+  try {
+    await page.goto(`/#page/${first.id}`);
+    await reading;
+    await page.locator(`#page-tree [data-open="${second.id}"]`).click();
+    const marks = page.locator("#page-status > summary");
+    await expect(marks).toHaveAccessibleName("Saved locally · Waiting to sync");
+    const delivered = page.waitForResponse(response => new URL(response.url()).searchParams.get("pageId") === first.id);
+    release(); await delivered;
+    await expect(marks).toHaveAccessibleName("Saved locally · Waiting to sync");
+    await page.route(`**/api/pages/${second.id}`, async route => {
+      if (route.request().method() === "PUT") await route.fulfill({ status: 503, json: { error: "Save unavailable" } });
+      else await route.continue();
+    });
+    await page.locator("#page-title").fill("Keep this draft");
+    await page.keyboard.press("Control+s");
+    await expect(marks).toHaveAccessibleName("Save failed · Draft preserved in browser · Waiting for local save");
+  } finally { release(); }
+});
 async function expandPage(page: Page, id: string) {
   const toggle = page.locator(`#page-tree [data-toggle="${id}"]`);
   if (await toggle.getAttribute("aria-expanded") !== "true") { await page.locator(`#page-tree [data-page-row="${id}"]`).hover(); await toggle.click(); }
@@ -211,6 +299,7 @@ test("keyboard menu fits viewport and stale rename is preserved as a conflict", 
   await page.getByLabel("Page name", { exact: true }).fill("Local rename");
   await page.getByRole("button", { name: "Save name", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Two versions detected; both have been preserved" })).toBeVisible();
+  await expect(page.locator("#save-status")).toHaveText("Conflict · Both versions preserved");
   const disk = await (await request.get(`/api/pages/${note.id}`)).json();
   expect(disk.title).toBe(note.title);
   expect(disk.body).toBe("External version");

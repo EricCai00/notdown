@@ -204,10 +204,10 @@ function localizeInlinePageLinks(source: string, resolvePage: ResolvePage, notdo
     let id: string, url: URL;
     try { id = notionPageId(remote); url = new URL(remote); } catch { continue; }
     const target = !url.hash ? resolvePage(id) : undefined;
-    // Imported blocks do not carry Notion's original block IDs. Retain remote
-    // anchors rather than silently linking to a different local location.
+    // Retain original anchors for unresolved locations rather than silently
+    // linking to a different local location.
     const text = target && !url.hash ? `#page/${target}` : remote;
-    if (url.hash) warnings.add("Links to Notion block anchors remain remote because imported blocks do not retain Notion block IDs.");
+    if (url.hash) warnings.add("Links to Notion block anchors remain unresolved because imported blocks do not retain Notion block IDs; their source URLs are preserved.");
     if (text === link.href) continue;
     const raw = source.slice(link.from, link.to), marker = destinationMarker(raw, false);
     if (marker < 0) continue;
@@ -311,7 +311,7 @@ export async function prepareNotionImport(
     folder?: boolean;
   }[] = [];
   const warnings = new Set<string>([
-    "Page targets use this import's copies or unique existing Notion imports in the current vault; missing or ambiguous targets and unmapped block anchors stay remote.",
+    "Page targets use this import's copies or unique existing Notion imports in the current vault; missing or ambiguous targets and unmapped block anchors remain unresolved, with source identities retained for later imports.",
     "Database records and supported properties become local copies. Formula/rollup results are read-only snapshots; permissions and cloud automations are not imported. Original v2 Markdown and API responses are archived. Meeting transcripts are requested when accessible.",
     variant === "notdown" ? "Unknown blocks are recovered through v2 Markdown and Block API data, including readable template buttons. Missing button/AI/form configuration keeps a typed source reference." : "Unknown blocks are recovered using official v2 syntax. Supplemental Notdown controls remain preserved references.",
   ]);
@@ -879,7 +879,7 @@ export async function prepareNotionImport(
   const localizePageReferences = (source: string, resolvePage: ResolvePage, databases?: Record<string, unknown>) => {
     for (const reference of blockReferences(source, variant === "notdown", "v2").sort((a, b) => b.from - a.from)) {
       if (reference.anchored) {
-        warnings.add("Links to Notion block anchors remain remote because imported blocks do not retain Notion block IDs.");
+        warnings.add("Links to Notion block anchors remain unresolved because imported blocks do not retain Notion block IDs; their source URLs are preserved.");
         const raw = source.slice(reference.from, reference.to);
         if (raw.startsWith("/p/")) source = source.slice(0, reference.from) + notionReferenceUrl(raw) + source.slice(reference.to);
         continue;
@@ -922,7 +922,7 @@ export async function prepareNotionImport(
       "page-links-v2-mentions-and-existing-imports",
       "image-blocks-v1",
       [...externalBindings].sort(([a], [b]) => a.localeCompare(b)),
-      pages.some(page => databaseImport.rawDatabase(page.id)) ? "database-resources-v4-uuid-property-keys" : "database-resources-v3-wiki-views",
+      pages.some(page => databaseImport.rawDatabase(page.id)) ? "database-resources-v5-place-snapshots" : "database-resources-v3-wiki-views",
       root,
       request.includeChildren !== false,
       request.downloadAssets !== false,
@@ -940,8 +940,8 @@ export async function prepareNotionImport(
     const target = localByNotion.get(pageId) ?? (matches?.size === 1 ? [...matches][0] : undefined);
     if (target) return target;
     warnings.add(matches && matches.size > 1
-      ? `Page ${pageId}: multiple existing local copies match this Notion source; its source URLs remain remote. Choose a local target in External references, or include the target in this import.`
-      : `Page ${pageId}: target is not imported in this batch or the current vault; its source URLs remain remote. It is displayed as an unavailable reference until a later import or explicit binding resolves it.`);
+      ? `Page ${pageId}: multiple existing local copies match this Notion source; its links remain unresolved. Choose a local target in External references, or include the target in this import.`
+      : `Page ${pageId}: target is not imported in this batch or the current vault; its links remain unresolved, with source identity retained for a later import or explicit binding.`);
     return undefined;
   };
   // Database queries can discover records before their host entry is queued.

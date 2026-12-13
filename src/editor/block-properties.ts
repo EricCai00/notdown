@@ -1,5 +1,5 @@
 import { setUIAttribute, setUIText } from "../shared/i18n";
-import { editorKind, isEditorKind } from "../document/node-identity";
+import { editorKind, editorNodeType, isEditorKind } from "../document/node-identity";
 import type { Node as PMNode } from "prosemirror-model";
 import { Plugin, type EditorState } from "prosemirror-state";
 import type { EditorView } from "prosemirror-view";
@@ -19,7 +19,7 @@ export function blockPropertyFields(node: PMNode, supplemental = true): { key: s
   if (isEditorKind(node, "meeting_notes") && node.attrs.syntaxForm === "notion") return [{ key: "title", label: "Meeting title", value: String(node.attrs.title), multiline: false }];
   if (isEditorKind(node, "tabs") && node.attrs.syntaxForm === "notion") return [];
   if (isEditorKind(node, "media_block")) {
-    const type = node.attrs.type as string;
+    const type = node.type.name === "block.handwriting" ? "handwriting" : node.attrs.type as string;
     return [
       { key: "src", label: `${type === "pdf" ? "PDF" : type[0].toUpperCase() + type.slice(1)} URL`, value: String(node.attrs.src || ""), multiline: false },
       { key: "caption", label: type === "file" ? "File name" : "Caption", value: String(node.attrs.caption || ""), multiline: type !== "file" },
@@ -68,7 +68,8 @@ export function blockPropertiesTransaction(state: EditorState, pos: number, orig
     delete attrs.nfmAttrs["source-revision"];
     delete attrs.nfmAttrs["snapshot-hash"];
   }
-  return closeHistory(state.tr).setNodeMarkup(pos, undefined, attrs);
+  const type = isEditorKind(node, "media_block") ? editorNodeType(state.schema, "media_block", attrs) : node.type;
+  return closeHistory(state.tr).setNodeMarkup(pos, type, attrs);
 }
 
 const openers = new WeakMap<EditorView, (pos: number) => void>();

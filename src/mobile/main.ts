@@ -10,7 +10,7 @@ import { databaseTree } from "../features/databases/database-tree";
 import { isWikiDatabase } from "../features/databases/database-model";
 import { databaseReference } from "../features/databases/database-reference";
 import { documentMetadata } from "../features/metadata/document-metadata";
-import { createVault, type Page } from "../vault/vault";
+import { createVault, VaultError, type Page } from "../vault/vault";
 import type { VaultPlatform } from "../vault/platform";
 import { setApiTransport } from "../shared/types";
 import { setAssetDisplayResolver } from "../shared/asset-display";
@@ -18,22 +18,29 @@ import { refreshIcons } from "../shared/icons";
 import { pageIconElement } from "../shared/page-icons";
 import { exportFile, setFileExporter } from "../shared/file-export";
 import { pageViews, type PageView } from "../features/pages/page-view-switcher";
+import { isPageCoverPath, openPageCoverPicker } from "../features/pages/page-cover-picker";
 import { getOutline, type OutlineNode } from "../document/document-format";
 import { buildMindmap } from "../features/pages/mindmap-model";
 import { mountMindmap } from "../features/pages/mindmap-view";
 import { graphHTML, mountGraph } from "../features/pages/graph-view";
+import { PageBacklinks } from "../features/pages/page-backlinks";
+import { openAssetLibrary } from "../features/assets/asset-library";
+import { mountMobileLibrary } from "./page-library";
 import { openPageHistory } from "../features/pages/history-dialog";
-import { closeMobileDialog, mobileDialog, openMobilePageSettings, openMobileTrash } from "./page-dialogs";
+import { mobileDialog, openMobilePageSettings, openMobileTrash } from "./page-dialogs";
 import { searchPages } from "../features/pages/page-search";
 import { setExternalLibrary } from "../features/references/external-client";
 import { openPeopleEvent, refreshPeople } from "../features/people/people-client";
 import { openPeople } from "../features/people/people-view";
 import { mediaInsertMarkdown } from "../blocks/media-insert";
+import { initializeEmojiStyle } from "../blocks/emoji-style";
 import { mountSyncSettings, installSyncScheduler, type SyncHooks } from "../features/vault/sync-settings";
 import { createNativePlatform, NativeVault } from "./native-platform";
 import { nativeSyncFetch } from "./sync-fetch";
 import { nativeSyncRunLifecycle } from "./sync-run-lifecycle";
 import { MobileDraftSession } from "./draft-session";
+import { PageAnalysisClient } from "../features/pages/page-analysis-client";
+import { analyzeReferences } from "./reference-analysis";
 import { mobileVaultApi, type MobileVault } from "./vault-api";
 import { writeVaultZip, exportVaultZip } from "./backup";
 import { mobileNotebookReady } from "./notebook-policy";
@@ -42,11 +49,13 @@ import type { CloudNotebook, SyncStatus } from "../sync/service";
 import { mobilePageTree } from "./page-tree";
 import { MobileAssetLoader, refreshMobileAssetDisplays } from "./asset-loader";
 import { MobileEditingToolbar } from "./editing-toolbar";
+import { touchBlockMenuEvent, type TouchBlockMenu } from "../editor/touch-block-toolbar";
 import notdownIcon from "../assets/notdown-icon.png";
 import "../app/style.css";
 import "../editor/notion-blocks.css";
 import "./mobile.css";
 
+initializeEmojiStyle();
 const native = Capacitor.isNativePlatform();
 if (native) setFileExporter(async (blob, name) => (await NativeVault.exportDocument({
   name, mimeType: blob.type.split(";")[0] || "application/octet-stream", data: Buffer.from(await blob.arrayBuffer()).toString("base64"),
@@ -57,10 +66,13 @@ const app = document.querySelector<HTMLElement>("#mobile-app")!;
 app.dataset.connected = "false";
 const icon = (name: string) => `<i data-lucide="${name}" aria-hidden="true"></i>`;
 app.innerHTML = `
-  <header class="mobile-header"><button type="button" data-action="pages" aria-label="Open pages">${icon("panel-left")}</button><img src="${notdownIcon}" alt="" class="mobile-logo"><button type="button" class="mobile-notebook-name" data-action="switch-notebook" aria-label="Switch notebook"><strong>Notdown</strong>${icon("chevron-down")}</button><span class="mobile-offline">${native ? "On device" : "Browser preview"}</span><button type="button" data-action="more" aria-label="Notebook options">${icon("ellipsis")}</button></header>
-  <div class="mobile-page-meta" hidden><input id="mobile-title" aria-label="Page title" maxlength="500" spellcheck="false"><div class="mobile-page-info"><span id="mobile-save-state" role="status" aria-live="polite"></span></div></div>
+  <header class="mobile-header"><button type="button" class="mobile-parent-link" hidden>${icon("arrow-left")}</button><button type="button" data-action="pages" aria-label="Open pages">${icon("panel-left")}</button><img src="${notdownIcon}" alt="" class="mobile-logo"><button type="button" class="mobile-notebook-name" data-action="switch-notebook" aria-label="Switch notebook"><strong>Notdown</strong>${icon("chevron-down")}</button><span class="mobile-offline">${native ? "On device" : "Browser preview"}</span><button type="button" data-action="more" aria-label="Notebook options">${icon("ellipsis")}</button></header>
   <div id="mobile-recovery" hidden><span></span><button type="button" data-action="recover-copy">Save draft as new page</button><button type="button" data-action="retry">Retry save</button></div>
-  <main id="mobile-content"><div class="mobile-empty"><img src="${notdownIcon}" alt=""><h1>Connect your cloud notebook</h1><p>Use the same cloud notebook as your computer.</p><button type="button" class="mobile-primary" data-action="sync">Set up cloud sync</button></div><div id="mobile-workspace" hidden></div></main>
+  <main id="mobile-content"><div class="mobile-empty"><img src="${notdownIcon}" alt=""><h1>Connect your cloud notebook</h1><p>Use the same cloud notebook as your computer.</p><button type="button" class="mobile-primary" data-action="sync">Set up cloud sync</button></div>
+    <div class="mobile-page-header" hidden>
+      <div class="mobile-cover" hidden><img alt="Page cover"><button type="button" data-action="cover" aria-label="Change cover" title="Change cover">${icon("image")}</button></div>
+      <div class="mobile-page-meta"><div class="mobile-page-icon" aria-hidden="true" hidden></div><input id="mobile-title" aria-label="Page title" maxlength="500" spellcheck="false"><div class="mobile-page-info"><span id="mobile-save-state" role="status" aria-live="polite"></span><button type="button" class="mobile-add-cover" data-action="cover">${icon("image")} Add cover</button></div></div>
+    </div><div id="mobile-workspace" hidden></div></main>
   <nav class="mobile-tools" aria-label="Editing tools" hidden></nav>
   <section id="mobile-tool-panel" class="mobile-tool-panel" role="region" hidden></section>
   <dialog id="mobile-pages" class="mobile-drawer" aria-label="Pages"><div class="mobile-dialog-heading"><h2>Pages</h2><button type="button" data-close aria-label="Close pages">${icon("x")}</button></div><input id="mobile-search" type="search" aria-label="Search pages" placeholder="Search your notes…"><button type="button" class="mobile-new-page" data-action="new">${icon("plus")} New page</button><div id="mobile-page-list"></div><div class="mobile-drawer-footer"><button type="button" data-action="import">${icon("folder-input")} Import</button><button type="button" data-action="export">${icon("archive")} Export ZIP</button></div><p class="mobile-storage-note">An offline copy of your cloud notebook. Export a separate backup before uninstalling.</p></dialog>
@@ -70,12 +82,35 @@ app.innerHTML = `
   <div id="mobile-notice" aria-live="polite" hidden></div>`;
 refreshIcons();
 const title = app.querySelector<HTMLInputElement>("#mobile-title")!;
+const header = app.querySelector<HTMLElement>(".mobile-header")!;
+const content = app.querySelector<HTMLElement>("#mobile-content")!;
+const recovery = app.querySelector<HTMLElement>("#mobile-recovery")!;
+const pageHeader = app.querySelector<HTMLElement>(".mobile-page-header")!;
+const parentLink = header.querySelector<HTMLButtonElement>(".mobile-parent-link")!;
+const coverRegion = pageHeader.querySelector<HTMLElement>(".mobile-cover")!;
+const coverImage = coverRegion.querySelector<HTMLImageElement>("img")!;
+const addCover = pageHeader.querySelector<HTMLButtonElement>(".mobile-add-cover")!;
+const changeCover = coverRegion.querySelector<HTMLButtonElement>("button")!;
+const pageEmblem = pageHeader.querySelector<HTMLElement>(".mobile-page-icon")!;
 const drawer = app.querySelector<HTMLDialogElement>("#mobile-pages")!;
 const menu = app.querySelector<HTMLDialogElement>("#mobile-menu")!;
 const mount = app.querySelector<HTMLElement>("#mobile-workspace")!;
 const search = app.querySelector<HTMLInputElement>("#mobile-search")!;
 const derivedMount = document.createElement("section"); derivedMount.id = "mobile-page-view"; derivedMount.hidden = true;
 mount.after(derivedMount);
+const backlinksMount = document.createElement("section"); backlinksMount.className = "mobile-backlinks"; backlinksMount.hidden = true;
+derivedMount.after(backlinksMount);
+const referenceParser = new PageAnalysisClient(
+  () => new Worker(new URL("./reference-worker.ts", import.meta.url), { type: "module" }),
+  analyzeReferences,
+);
+const backlinks = new PageBacklinks();
+async function readBacklinks(page: Page) {
+  const result = await referenceParser.read(page);
+  if (result.error) throw new Error(result.error);
+  return result.internal;
+}
+let backlinksGeneration = 0;
 const viewSelect = document.createElement("select"); viewSelect.setAttribute("aria-label", "Page view");
 for (const [id, , label] of pageViews) if (id !== "split") viewSelect.append(new Option(label, id));
 const databaseMount = document.createElement("div"); databaseMount.id = "mobile-databases"; databaseMount.hidden = true;
@@ -85,24 +120,30 @@ databaseBack.onclick = () => { void enqueue(async () => { if (await leavePage())
 const wikiNavigation = document.createElement("nav"); wikiNavigation.className = "database-view-tabs wiki-home-tabs"; wikiNavigation.hidden = true;
 const recordProperties = document.createElement("section"); recordProperties.id = "mobile-record-properties"; recordProperties.hidden = true;
 mount.before(wikiNavigation, recordProperties); mount.after(databaseBack, databaseMount);
-const databaseButtons = document.createElement("div"); databaseButtons.className = "mobile-database-buttons";
-databaseButtons.innerHTML = `<button type="button" data-action="databases">${icon("table-2")} Databases</button><button type="button" data-action="new-database">${icon("plus")} New database</button>`;
-app.querySelector(".mobile-new-page")!.after(databaseButtons);
-
 let platform: VaultPlatform;
 let vault: MobileVault;
 let vaultId = "main";
 let pages: Page[] = [];
 let databases: Database[] = [];
 let databaseWorkspace: DatabaseWorkspace | undefined;
-let databaseRoute: { id?: string } | undefined;
+let databaseRoute: { id?: string; showPages: boolean } | undefined;
 let recordSource: DatabaseDataSource | undefined;
 let recordMetadata = "";
+type RouteChange = "visit" | "restore";
 let viewHash = "";
-const collapsedPages = new Set<string>();
+const previousRoutes: string[] = [];
+const expandedPages = new Set<string>();
 let renderedPages: Page[] | undefined;
 let renderedQuery = "";
 let pageListDirty = true;
+let drawerRows: ReturnType<typeof mobilePageTree> = [];
+let firstRow = -1, lastRow = -1, markedPage: string | undefined;
+const pageList = app.querySelector<HTMLElement>("#mobile-page-list")!;
+const topSpace = document.createElement("div"), bottomSpace = document.createElement("div");
+topSpace.ariaHidden = bottomSpace.ariaHidden = "true";
+const visibleRows = new Map<string, HTMLElement>();
+let loadedSyncGeneration = 0;
+let referenceIndex: AbortController | undefined;
 let workspace: MarkdownWorkspace | undefined;
 let session: MobileDraftSession | undefined;
 let timer: ReturnType<typeof setTimeout>;
@@ -114,14 +155,17 @@ let mobileForeground = true;
 let syncDialog: HTMLDialogElement | undefined;
 let setupRequired = true;
 let derivedCleanup: (() => void) | undefined;
+let coverPickerCleanup: (() => void) | undefined;
 let favoritesOnly = false;
 let graphActive = false;
+let libraryActive = false;
 const assets = new MobileAssetLoader(key => vault.readAsset(key), (key, url) => refreshMobileAssetDisplays(app, key, url));
 const sessionId = native ? "android" : (() => {
   const key = "notdown-mobile-window", value = sessionStorage.getItem(key) || crypto.randomUUID();
   sessionStorage.setItem(key, value); return value;
 })();
 const draftKey = (id: string) => `notdown-mobile-draft:${vaultId}:${sessionId}:${id}`;
+const resolveAssetUrl = async (path: string) => { await assets.load(path); return assets.resolve(path); };
 
 function tell(value: unknown) {
   const text = value instanceof Error ? value.message : String(value);
@@ -133,22 +177,45 @@ function enqueue(action: () => Promise<unknown>) {
   operation = operation.then(action).then(() => {}).catch(tell);
   return operation;
 }
-async function refreshPages() {
-  [pages, databases] = await Promise.all([vault.list(), vault.databases.list()]);
-  setExternalLibrary(await vault.externalEntities.list());
-  pageListDirty = true;
+function updateReferences(read: Awaited<ReturnType<MobileVault["navigationSnapshot"]>>["readReferences"]) {
+  referenceIndex?.abort();
+  const current = referenceIndex = new AbortController();
+  // External-mention views listen for the completed index. Give the destination its first paint first.
+  requestAnimationFrame(() => {
+    const run = () => {
+      if (current.signal.aborted) return;
+      void read(current.signal, async page => (await referenceParser.read(page)).external).then(result => {
+        if (!current.signal.aborted) setExternalLibrary(result);
+      }).catch(error => { if (!current.signal.aborted) tell(error); });
+    };
+    if (typeof requestIdleCallback === "function") requestIdleCallback(run, { timeout: 200 });
+    else setTimeout(run, 0);
+  });
 }
-function rememberRoute(hash: string) {
+async function refreshPages() {
+  const snapshot = await vault.navigationSnapshot();
+  pages = snapshot.pages; databases = snapshot.databases;
+  referenceParser.retain(pages);
+  loadedSyncGeneration = snapshot.generation; updateReferences(snapshot.readReferences);
+  pageListDirty = true;
+  renderParentLink();
+}
+function rememberRoute(hash: string, change: RouteChange) {
+  if (change === "visit" && viewHash && hash !== viewHash) previousRoutes.push(viewHash);
   viewHash = hash; history.replaceState(null, "", hash);
   localStorage.setItem(`notdown-mobile-last-route:${vaultId}`, hash);
 }
-function databaseChanged(saved: Page) {
+function updateListedPage(saved: Page) {
   const index = pages.findIndex(page => page.id === saved.id);
   if (index < 0) pages.push(saved); else pages[index] = saved;
   pageListDirty = true;
   if (drawer.open) renderPages();
+  renderParentLink();
 }
-function closeDialogs() { drawer.close(); menu.close(); syncDialog?.close(); }
+function closeDialogs() {
+  coverPickerCleanup?.(); coverPickerCleanup = undefined;
+  drawer.close(); menu.close(); syncDialog?.close();
+}
 function dismissKeyboard() {
   const focused = document.activeElement;
   const editing = focused instanceof HTMLElement && (focused.isContentEditable || focused.matches("input, textarea, select"));
@@ -157,12 +224,98 @@ function dismissKeyboard() {
   if (native) void NativeVault.hideKeyboard().catch(tell);
   return editing;
 }
-setAssetDisplayResolver(raw => assets.resolve(raw));
+setAssetDisplayResolver(raw => assets.resolve(raw), raw => assets.load(raw));
+function renderParentLink() {
+  const database = databases.find(item => item.id === databaseRoute?.id);
+  const page = pageHeader.hidden
+    ? database && (pages.find(item => item.id === (database.pageId ?? database.id)) ?? database)
+    : session?.draft;
+  const parent = page?.parent && pages.find(item => item.id === page.parent && item.id !== page.id && !item.trashed);
+  parentLink.hidden = graphActive || libraryActive || !parent;
+  if (parentLink.hidden || !parent) { parentLink.onclick = null; return; }
+  parentLink.title = parent.title;
+  parentLink.setAttribute("aria-label", `Go to parent page: ${parent.title}`);
+  const route = viewHash;
+  parentLink.onclick = () => { void enqueue(async () => {
+    if (viewHash !== route || !await leavePage()) return;
+    const target = pageHeader.hidden ? parent.id : session?.draft.parent;
+    if (!target) return;
+    dismissKeyboard();
+    await openPage(target);
+  }); };
+}
+function updateCoverToolbar() {
+  const hasCover = !pageHeader.hidden && !coverRegion.hidden && recovery.hidden;
+  app.classList.toggle("mobile-has-cover", hasCover);
+  header.classList.toggle("over-cover", hasCover && content.scrollTop < coverRegion.offsetHeight - header.offsetHeight);
+}
+content.addEventListener("scroll", updateCoverToolbar, { passive: true });
+function hidePageHeader() {
+  pageHeader.hidden = true;
+  updateCoverToolbar();
+}
+function renderPageDecoration() {
+  const properties = session?.draft.properties;
+  const cover = typeof properties?.cover === "string" && isPageCoverPath(properties.cover) ? properties.cover : "";
+  coverRegion.hidden = !cover;
+  addCover.hidden = !!cover;
+  // The display URL can be a revocable blob. Keep the canonical path for comparison.
+  if (coverImage.dataset.cover !== cover) {
+    coverImage.dataset.cover = cover;
+    if (cover) coverImage.src = assets.resolve(cover);
+    else coverImage.removeAttribute("src");
+  }
+  const raw = properties?.coverPosition;
+  const position = typeof raw === "number" && Number.isFinite(raw) ? Math.max(0, Math.min(100, raw)) : 50;
+  coverImage.style.objectPosition = `50% ${position}%`;
+  const pageIcon = session?.draft.icon ?? "";
+  pageEmblem.hidden = !pageIcon || pageIcon === "file-text" || pageIcon === "📄";
+  if (pageEmblem.dataset.icon !== pageIcon) {
+    pageEmblem.dataset.icon = pageIcon;
+    pageEmblem.replaceChildren(...(pageEmblem.hidden ? [] : [pageIconElement(pageIcon)]));
+  }
+  updateCoverToolbar();
+}
+async function chooseCover() {
+  if (pageHeader.hidden || !session || !await leavePage()) return;
+  const target = session, selectedVault = vault;
+  const cover = target.draft.properties.cover;
+  const metadata = documentMetadata(target.draft.body).values;
+  if (Object.hasOwn(metadata, "cover") || (metadata.properties && Object.hasOwn(metadata.properties, "cover"))) {
+    tell("This page’s cover is set in its Markdown metadata. Edit it in Markdown source.");
+    return;
+  }
+  editingTools.closePanel(); dismissKeyboard();
+  const apply = async (value: string) => {
+    if (session !== target || pageHeader.hidden) return;
+    if (!capture()) { tell("Finish the current input before changing the cover."); return; }
+    const draft = target.draft;
+    const properties = { ...draft.properties };
+    if ((properties.cover ?? "") !== value) {
+      if (value) properties.cover = value;
+      else delete properties.cover;
+      delete properties.coverPosition;
+      target.change({ title: draft.title, body: draft.body, syntax: draft.syntax, properties });
+    }
+    await save();
+  };
+  coverPickerCleanup?.();
+  coverPickerCleanup = openPageCoverPicker(coverRegion.hidden ? addCover : changeCover, {
+    cover: typeof cover === "string" ? cover : "",
+    presentation: "sheet",
+    onSelect: value => { void enqueue(() => apply(value)); },
+    onRemove: () => { void enqueue(() => apply("")); },
+    onUpload: async (file, signal) => {
+      const uploaded = await selectedVault.uploadAsset(file.name, file.type, Buffer.from(await file.arrayBuffer()).toString("base64"));
+      await enqueue(async () => { if (!signal.aborted) await apply(uploaded.path); });
+    },
+    onError: tell,
+  });
+}
 function renderState() {
   if (!session) return;
   const failure = session.failure;
   app.querySelector("#mobile-save-state")!.textContent = failure ? "Draft needs attention" : session.saving ? "Saving…" : session.dirty ? (session.recovered ? "Recovered draft" : "Unsaved changes") : "Saved on this device";
-  const recovery = app.querySelector<HTMLElement>("#mobile-recovery")!;
   recovery.hidden = !failure;
   recovery.querySelector("span")!.textContent = failure instanceof Error ? failure.message : failure ? String(failure) : "";
   const index = pages.findIndex(page => page.id === session!.draft.id);
@@ -172,14 +325,16 @@ function renderState() {
         previous.sidebarOrder !== next.sidebarOrder || previous.trashed !== next.trashed ||
         (search.value.trim() && (previous.body !== next.body || previous.updated !== next.updated))) pageListDirty = true;
     pages[index] = { ...next };
+    if (previous.parent !== next.parent) renderParentLink();
   }
   if (drawer.open) renderPages();
+  if (!pageHeader.hidden) renderPageDecoration();
   renderRecordProperties();
 }
 function change(source: string, config: SyntaxConfig) {
   if (!session) return;
   const syntax = !session.draft.syntax && JSON.stringify(config) === JSON.stringify(defaultSyntax(session.draft.bodyFormat)) ? undefined : config;
-  try { session.change({ body: source, syntax, title: title.value.trim() || session.draft.title }); }
+  try { session.change({ body: source, syntax, title: title.value.trim() ? title.value : session.draft.title }); }
   catch (error) { tell(`Recovery storage is unavailable: ${error instanceof Error ? error.message : error}. Keep the app open until saving succeeds.`); }
   clearTimeout(timer); timer = setTimeout(() => { void save().catch(tell); }, 300);
   editingTools.schedule();
@@ -204,27 +359,48 @@ async function leavePage() {
   return success;
 }
 function renderPages() {
-  const target = app.querySelector<HTMLElement>("#mobile-page-list")!;
   const activeId = databaseRoute?.id ? (databases.find(item => item.id === databaseRoute!.id)?.pageId ?? databaseRoute.id) : session?.draft.id;
-  if (renderedPages === pages && renderedQuery === search.value && !pageListDirty) {
-    for (const button of target.querySelectorAll<HTMLButtonElement>("[data-page-id]"))
-      button.setAttribute("aria-current", String(button.dataset.pageId === activeId));
-    return;
+  if (renderedPages !== pages || renderedQuery !== search.value || pageListDirty) {
+    if (renderedQuery !== search.value || renderedPages !== pages) pageList.scrollTop = 0;
+    renderedPages = pages; renderedQuery = search.value; pageListDirty = false;
+    const tree = databaseTree(pages, databases).pages;
+    drawerRows = search.value.trim() || favoritesOnly ? searchPages(tree, search.value).filter(page => !favoritesOnly || page.favorite)
+      .map(page => ({ page, depth: 0, hasChildren: false })) : mobilePageTree(tree, expandedPages);
+    visibleRows.clear(); firstRow = lastRow = -1;
+    pageList.replaceChildren(topSpace, bottomSpace);
+    if (!drawerRows.length) { pageList.textContent = search.value || favoritesOnly ? "No matching pages." : "Your notebook is empty."; return; }
   }
-  renderedPages = pages; renderedQuery = search.value; pageListDirty = false;
-  target.replaceChildren();
-  const searching = !!search.value.trim();
-  const tree = databaseTree(pages, databases).pages;
-  const rows = searching || favoritesOnly ? searchPages(tree, search.value).filter(page => !favoritesOnly || page.favorite).map(page => ({ page, depth: 0, hasChildren: false })) : mobilePageTree(tree, collapsedPages);
-  for (const { page, depth, hasChildren } of rows) {
+  if (markedPage !== activeId) {
+    if (markedPage) visibleRows.get(markedPage)?.querySelector("[data-page-id]")?.setAttribute("aria-current", "false");
+    if (activeId) visibleRows.get(activeId)?.querySelector("[data-page-id]")?.setAttribute("aria-current", "true");
+    markedPage = activeId;
+  }
+  if (!drawerRows.length) return;
+  const rowHeight = 44, windowed = drawerRows.length > 80, height = pageList.clientHeight || window.innerHeight * 0.48;
+  const scroll = Math.min(pageList.scrollTop, Math.max(0, drawerRows.length * rowHeight - height));
+  const start = windowed ? Math.max(0, Math.floor(scroll / rowHeight) - 6) : 0;
+  const end = windowed ? Math.min(drawerRows.length, Math.ceil((scroll + height) / rowHeight) + 6) : drawerRows.length;
+  if (firstRow === start && lastRow === end) return;
+  firstRow = start; lastRow = end;
+  topSpace.style.height = `${start * rowHeight}px`; bottomSpace.style.height = `${(drawerRows.length - end) * rowHeight}px`;
+  const rows = drawerRows.slice(start, end), wanted = new Set(rows.map(({ page }) => page.id));
+  for (const [id, row] of visibleRows) if (!wanted.has(id)) { row.remove(); visibleRows.delete(id); }
+  let next: HTMLElement = bottomSpace;
+  for (const { page, depth, hasChildren } of rows.reverse()) {
+    const existing = visibleRows.get(page.id);
+    if (existing) { if (existing.nextSibling !== next) pageList.insertBefore(existing, next); next = existing; continue; }
     const row = document.createElement("div"); row.className = "mobile-page-tree-row";
     row.dataset.depth = String(depth); row.style.setProperty("--depth", String(depth));
     if (hasChildren) {
       const toggle = document.createElement("button"); toggle.type = "button"; toggle.className = "mobile-page-toggle";
       toggle.setAttribute("aria-label", `Expand or collapse ${page.title}`);
-      toggle.setAttribute("aria-expanded", String(!collapsedPages.has(page.id)));
-      toggle.innerHTML = icon(collapsedPages.has(page.id) ? "chevron-right" : "chevron-down");
-      toggle.onclick = () => { collapsedPages.has(page.id) ? collapsedPages.delete(page.id) : collapsedPages.add(page.id); pageListDirty = true; renderPages(); };
+      const expanded = expandedPages.has(page.id);
+      toggle.setAttribute("aria-expanded", String(expanded));
+      toggle.innerHTML = icon(expanded ? "chevron-down" : "chevron-right");
+      toggle.onclick = () => {
+        if (expanded) expandedPages.delete(page.id); else expandedPages.add(page.id);
+        pageListDirty = true; renderPages();
+      };
       row.append(toggle);
     } else {
       const spacer = document.createElement("span"); spacer.className = "mobile-page-toggle-space"; row.append(spacer);
@@ -234,20 +410,23 @@ function renderPages() {
     button.append(pageIconElement(page.icon));
     const text = document.createElement("span"); text.textContent = page.title; button.append(text);
     button.onclick = () => enqueue(async () => {
-      if (await leavePage()) { if (session?.draft.id === page.id && !graphActive) closeDialogs(); else await openPage(page.id); }
+      if (await leavePage()) { if (session?.draft.id === page.id && !graphActive && !libraryActive) closeDialogs(); else await openPage(page.id); }
     });
-    row.append(button); target.append(row);
+    row.append(button); pageList.insertBefore(row, next); visibleRows.set(page.id, row); next = row;
   }
-  if (!target.childElementCount) target.textContent = search.value || favoritesOnly ? "No matching pages." : "Your notebook is empty.";
   refreshIcons();
 }
-async function openPage(id: string): Promise<void> {
+pageList.addEventListener("scroll", () => { if (drawer.open) renderPages(); }, { passive: true });
+new ResizeObserver(() => { if (drawer.open) renderPages(); }).observe(pageList);
+async function openPage(id: string, routeChange: RouteChange = "visit"): Promise<void> {
   const database = databases.find(item => (item.pageId ?? item.id) === id);
-  if (database && !isWikiDatabase(database)) return openDatabases(database.id);
-  const page = await vault.get(id);
-  if (page.databaseId && !isWikiDatabase(database)) return openDatabases(page.databaseId);
+  if (database && !isWikiDatabase(database)) return openDatabases(database.id, false, routeChange);
+  const { page, source } = await vault.navigationPage(id);
+  if (page.trashed) throw new VaultError(404, "Page is in Trash");
+  if (page.databaseId && !isWikiDatabase(database)) return openDatabases(page.databaseId, false, routeChange);
+  // A newly linked page can be opened before the next notebook snapshot.
+  if (!pages.some(listed => listed.id === page.id)) updateListedPage(await vault.get(page.id, { activeOnly: true }));
   const selectedVault = vault;
-  const source = page.dataSourceId ? await vault.databases.getSource(page.dataSourceId) : undefined;
   const nextSession = new MobileDraftSession(page, draftKey(page.id), localStorage,
     async (id, input, revision, schemaRevision) => selectedVault.update(id, input, revision, schemaRevision),
     () => { if (session === nextSession) renderState(); }, source?.revision);
@@ -256,19 +435,22 @@ async function openPage(id: string): Promise<void> {
   databaseBack.hidden = true; databaseMount.hidden = true; databaseMount.replaceChildren(); recordSource = source; recordMetadata = "";
   session = nextSession; title.value = session.draft.title;
   closeDialogs(); app.querySelector<HTMLElement>(".mobile-empty")!.hidden = true;
-  mount.hidden = false; app.querySelector<HTMLElement>(".mobile-page-meta")!.hidden = false;
+  mount.hidden = false; pageHeader.hidden = false; coverImage.removeAttribute("data-cover"); pageEmblem.removeAttribute("data-icon");
   app.querySelector<HTMLElement>(".mobile-tools")!.hidden = false;
   workspace = new MarkdownWorkspace(mount, {
     interactionMode: "touch",
     canTouchDrag: () => !keyboardVisible && !editingTools.panelOpen && !document.querySelector("dialog[open]") && workspace?.activePane === "document",
     source: session.draft.body, config: session.draft.syntax ?? defaultSyntax(session.draft.bodyFormat),
     mode: "document", pages: () => pages, currentPage: () => session?.draft,
+    titleField: title,
+    onPageTitleChange: value => { title.value = value; },
     onChange: change, onError: tell, onInsert: showInsert, onSavePage: save,
     onMode: mode => updateMode(mode),
     onOpenPage: (id, reference) => enqueue(async () => { if (await leavePage()) { await openPage(id); if (reference) workspace?.blocks.scrollToReference(reference); } }),
     onCreatePage: async (name, parent) => vault.create({ title: name, parent, body: "", syntax: { ...defaultSyntax(), variant: "notdown" } }),
   });
   updateMode("document"); renderState();
+  renderBacklinks();
   const wiki = databases.find(item => isWikiDatabase(item) && (item.pageId === id || item.homePageId === id));
   wikiNavigation.replaceChildren(); wikiNavigation.hidden = !wiki;
   if (wiki) {
@@ -276,9 +458,11 @@ async function openPage(id: string): Promise<void> {
     const all = document.createElement("button"); all.textContent = "All pages"; all.onclick = () => { void enqueue(async () => { if (await leavePage()) await openDatabases(wiki.id, true); }); };
     wikiNavigation.append(home, all);
   }
-  localStorage.setItem(`notdown-mobile-last-page:${vaultId}`, id);
-  rememberRoute(`#page/${encodeURIComponent(id)}`);
-  app.querySelector<HTMLElement>("#mobile-content")!.scrollTop = 0;
+  localStorage.setItem(`notdown-mobile-last-page:${vaultId}`, page.id);
+  rememberRoute(`#page/${encodeURIComponent(page.id)}`, routeChange);
+  renderParentLink();
+  content.scrollTop = 0;
+  updateCoverToolbar();
 }
 function renderRecordProperties() {
   if (!recordSource || !session) { recordProperties.hidden = true; recordProperties.replaceChildren(); return; }
@@ -310,27 +494,31 @@ function renderRecordProperties() {
     row.append(label, cell); recordProperties.append(row);
   }
 }
-async function openDatabases(id?: string, showPages = false): Promise<void> {
+async function openDatabases(id?: string, showPages = false, change: RouteChange = "visit"): Promise<void> {
   // Resolve before destroying the current editor so a failed read keeps its draft visible.
-  if (id) { const snapshot = await vault.databases.get(id); if (isWikiDatabase(snapshot.database) && !showPages && !snapshot.hostPage?.databaseProxy) return openPage(typeof snapshot.database.homePageId === "string" ? snapshot.database.homePageId : snapshot.database.pageId ?? id); }
+  const snapshot = id ? await vault.databases.get(id) : undefined;
+  if (id && snapshot && isWikiDatabase(snapshot.database) && !showPages && !snapshot.hostPage?.databaseProxy)
+    return openPage(typeof snapshot.database.homePageId === "string" ? snapshot.database.homePageId : snapshot.database.pageId ?? id, change);
   clearDerivedView();
   editingTools.reset(); workspace?.destroy(); workspace = undefined; session = undefined; recordSource = undefined;
-  databaseWorkspace?.destroy(); databaseRoute = { id };
+  databaseWorkspace?.destroy(); databaseRoute = { id, showPages };
   mount.hidden = true; recordProperties.hidden = true; databaseMount.hidden = false;
   databaseBack.hidden = !id;
   wikiNavigation.hidden = true;
-  for (const selector of [".mobile-page-meta", ".mobile-tools", "#mobile-recovery", ".mobile-empty"]) app.querySelector<HTMLElement>(selector)!.hidden = true;
+  hidePageHeader();
+  for (const selector of [".mobile-tools", "#mobile-recovery", ".mobile-empty"]) app.querySelector<HTMLElement>(selector)!.hidden = true;
   closeDialogs();
   databaseWorkspace = new DatabaseWorkspace(databaseMount, {
-    vaultKey: vault.vaultPath, interactionMode: "touch", changed: databaseChanged,
+    vaultKey: vault.vaultPath, interactionMode: "touch", changed: updateListedPage,
     openPage: id => enqueue(async () => { if (await leavePage()) await openPage(id); }),
     openDatabase: id => enqueue(async () => { if (await leavePage()) await openDatabases(id); }),
     createDatabase: () => enqueue(() => createDatabase()),
     createWiki: () => enqueue(() => createDatabase(undefined, "wiki")),
 
   });
-  await databaseWorkspace.load(id);
-  rememberRoute(id ? `#database/${encodeURIComponent(id)}${showPages ? "#pages" : ""}` : "#databases");
+  await databaseWorkspace.load(id, snapshot);
+  rememberRoute(id ? `#database/${encodeURIComponent(id)}${showPages ? "#pages" : ""}` : "#databases", change);
+  renderParentLink();
   app.querySelector<HTMLElement>("#mobile-content")!.scrollTop = 0;
 }
 async function createDatabase(mode?: "full" | "inline" | "choose", kind: "database" | "wiki" = "database", creation?: DatabaseCreation) {
@@ -348,7 +536,6 @@ async function createDatabase(mode?: "full" | "inline" | "choose", kind: "databa
     const snapshot = await vault.databases.create({ title: creation?.title ?? (kind === "wiki" ? "New wiki" : "New database"), kind, parent: owner?.id ?? null, ...(owner ? { parentRevision: owner.revision } : {}), ...(creation?.source ? { dataSourceId: creation.source.id, sourceRevision: creation.source.revision } : {}) });
     await refreshPages();
     if (owner && workspace) {
-      collapsedPages.delete(owner.id);
       const reference = commandEnabled(workspace.session.snapshot.config, "database_inline")
         ? databaseReference(snapshot.database.pageId ?? snapshot.database.id, "", mode === "inline", kind === "wiki")
         : `[${snapshot.database.title}](#database/${snapshot.database.id})`;
@@ -368,7 +555,27 @@ function updateMode(mode: EditMode) {
 function clearDerivedView() {
   derivedCleanup?.(); derivedCleanup = undefined;
   graphActive = false;
-  derivedMount.hidden = true; derivedMount.replaceChildren(); derivedMount.classList.remove("mobile-outline"); title.readOnly = false;
+  libraryActive = false;
+  ++backlinksGeneration; backlinksMount.hidden = true; backlinksMount.replaceChildren();
+  derivedMount.hidden = true; derivedMount.replaceChildren(); derivedMount.classList.remove("mobile-outline", "mobile-graph", "mobile-library"); title.readOnly = false;
+}
+function renderBacklinks() {
+  const generation = ++backlinksGeneration, target = session?.draft;
+  backlinksMount.hidden = true; backlinksMount.replaceChildren();
+  if (!target || graphActive || libraryActive || !derivedMount.hidden) return;
+  const isCurrent = () => generation === backlinksGeneration && session?.draft.id === target.id;
+  void backlinks.incoming(pages, target, isCurrent, readBacklinks).then(incoming => {
+    if (!incoming?.length || !isCurrent()) return;
+    const heading = document.createElement("h2"); heading.textContent = `Backlinks · ${incoming.length}`;
+    backlinksMount.append(heading);
+    for (const page of incoming) {
+      const button = document.createElement("button"); button.type = "button";
+      button.append(pageIconElement(page.icon), document.createTextNode(page.title));
+      button.onclick = () => { void enqueue(async () => { if (await leavePage()) await openPage(page.id); }); };
+      backlinksMount.append(button);
+    }
+    backlinksMount.hidden = false;
+  }).catch(error => { if (isCurrent()) tell(error); });
 }
 function outlineTree(nodes: OutlineNode[]): HTMLElement {
   const list = document.createElement("ul");
@@ -407,20 +614,83 @@ async function switchPageView(view: PageView) {
     updateMode(view);
   }
   viewSelect.value = view; viewSelect.dataset.current = view;
+  renderBacklinks();
   return true;
 }
 viewSelect.onchange = () => { const view = viewSelect.value as PageView; void enqueue(async () => { if (await switchPageView(view)) menu.close(); }); };
-async function openGraph() {
-  if (!await leavePage()) return;
+function openGraph(change: RouteChange) {
   clearDerivedView(); editingTools.reset(); closeDialogs();
   graphActive = true; mount.hidden = true; databaseMount.hidden = true; databaseBack.hidden = true; recordProperties.hidden = true; wikiNavigation.hidden = true;
-  for (const selector of [".mobile-page-meta", ".mobile-tools", "#mobile-recovery", ".mobile-empty"]) app.querySelector<HTMLElement>(selector)!.hidden = true;
-  derivedMount.hidden = false; derivedMount.innerHTML = graphHTML(pages);
+  hidePageHeader();
+  for (const selector of [".mobile-tools", "#mobile-recovery", ".mobile-empty"]) app.querySelector<HTMLElement>(selector)!.hidden = true;
+  renderParentLink();
+  dismissKeyboard();
+  derivedMount.classList.add("mobile-graph");
+  derivedMount.hidden = false; derivedMount.innerHTML = graphHTML(pages, "touch");
   if (pages.length) derivedCleanup = mountGraph(derivedMount, pages, pages);
-  rememberRoute("#graph");
+  rememberRoute("#graph", change);
 }
-async function refreshNotebookName() {
-  const status = await vault.sync.status();
+function openLibrary(change: RouteChange) {
+  clearDerivedView(); editingTools.reset(); closeDialogs(); dismissKeyboard();
+  libraryActive = true; mount.hidden = true; databaseMount.hidden = true; databaseBack.hidden = true; recordProperties.hidden = true; wikiNavigation.hidden = true;
+  hidePageHeader();
+  for (const selector of [".mobile-tools", "#mobile-recovery", ".mobile-empty"]) app.querySelector<HTMLElement>(selector)!.hidden = true;
+  renderParentLink();
+  derivedMount.hidden = false; derivedMount.classList.add("mobile-library");
+  derivedCleanup = mountMobileLibrary(derivedMount, pages, {
+    vaultKey: vault.vaultPath, scrollRoot: app.querySelector("#mobile-content")!, resolveUrl: resolveAssetUrl,
+    openPage: id => { void enqueue(async () => { if (await leavePage()) await openPage(id); }); },
+  });
+  rememberRoute("#vault", change);
+}
+async function openRoute(hash: string, change: RouteChange): Promise<boolean> {
+  if (hash === "#graph") openGraph(change);
+  else if (hash === "#vault") openLibrary(change);
+  else if (hash === "#databases") await openDatabases(undefined, false, change);
+  else {
+    const route = hash.match(/^#(page|database)\/([^#]+)(?:#pages)?$/);
+    if (!route) return false;
+    let id: string;
+    try { id = decodeURIComponent(route[2]); } catch { return false; }
+    const isDatabase = route[1] === "database";
+    // Restored destinations may have disappeared in Trash or during sync.
+    if (change === "restore" && !(isDatabase ? databases : pages).some(item => item.id === id)) return false;
+    try {
+      if (isDatabase) await openDatabases(id, hash.endsWith("#pages"), change);
+      else await openPage(id, change);
+    } catch (error) {
+      if (change === "restore" && error instanceof VaultError && error.status === 404) return false;
+      throw error;
+    }
+  }
+  return true;
+}
+function visitRoute(hash: string) {
+  return enqueue(async () => { if (await leavePage()) await openRoute(hash, "visit"); });
+}
+async function showAttachments() {
+  if (!await leavePage()) return;
+  closeDialogs(); editingTools.closePanel(); dismissKeyboard();
+  const selectedVault = vault, owner = !graphActive && !libraryActive ? session : undefined, editor = owner && derivedMount.hidden ? workspace : undefined;
+  const config = editor?.session.snapshot.config, signature = JSON.stringify(config);
+  openAssetLibrary({
+    vaultKey: selectedVault.vaultPath, pageId: owner?.draft.id, pageTitle: owner?.draft.title, autofocusSearch: false,
+    resolveUrl: resolveAssetUrl,
+    onDownload: async asset => {
+      const bytes = await selectedVault.readAsset(asset.path);
+      await exportFile(new Blob([Uint8Array.from(bytes)], { type: asset.contentType }), asset.originalName || asset.name);
+    },
+    canInsert: config ? kind => commandEnabled(config, kind) : undefined,
+    onInsert: editor && owner && config ? (asset, kind) => {
+      if (vault !== selectedVault || session !== owner || workspace !== editor || graphActive || libraryActive || JSON.stringify(editor.session.snapshot.config) !== signature) { tell("The page changed. Reopen Attachments to choose where to insert the file."); return false; }
+      editor.insert(mediaInsertMarkdown(kind, asset.name, asset.path.split("/").map(encodeURIComponent).join("/"), config));
+      void enqueue(save); return true;
+    } : undefined,
+    onOpenPage: reference => enqueue(async () => { if (await leavePage()) await openPage(reference.pageId); }),
+  });
+}
+async function refreshNotebookName(status?: SyncStatus) {
+  status ??= await vault.sync.status();
   app.querySelector(".mobile-header strong")!.textContent = status.vaultName || "Notdown";
   if (status.vaultId) localStorage.setItem(`notdown-mobile-replica:${replicaKey(status, { id: status.vaultId, name: status.vaultName ?? "", folder: status.folder })}`, vaultId);
 }
@@ -428,7 +698,7 @@ function replicaKey(status: SyncStatus, notebook: CloudNotebook) {
   return hashBytes(JSON.stringify([status.provider, status.url, status.email, notebook.folder ?? "", notebook.id])).slice(0, 24);
 }
 async function connectNotebook(notebook: CloudNotebook) {
-  const selectedVault = vault;
+  const selectedVault = vault, wasScheduled = !!stopSync;
   app.inert = true; stopSync?.(); stopSync = undefined;
   try {
     if (!await leavePage()) throw new Error("Save or recover the current edit before switching notebooks.");
@@ -444,7 +714,7 @@ async function connectNotebook(notebook: CloudNotebook) {
     }
   } finally {
     app.inert = false;
-    if (vault === selectedVault && !setupRequired) stopSync = installSyncScheduler(syncHooks(vault));
+    if (vault === selectedVault && wasScheduled && !stopSync) stopSync = installSyncScheduler(syncHooks(vault));
   }
 }
 async function showNotebookPicker() {
@@ -482,40 +752,49 @@ async function showNotebookPicker() {
 async function switchVault(id: string, supplied?: MobileVault) {
   stopSync?.(); stopSync = undefined; clearTimeout(timer);
   const next = supplied ?? createVault(`/vaults/${id}`, platform, { syncFetch: native ? nativeSyncFetch : undefined, syncRunLifecycle: native ? nativeSyncRunLifecycle : undefined, privateReplica: true });
-  const [loaded, resources, references] = await Promise.all([next.list(), next.databases.list(), next.externalEntities.list()]);
+  const snapshot = await next.navigationSnapshot();
   clearDerivedView();
   editingTools.reset(); workspace?.destroy(); workspace = undefined; session = undefined;
   databaseWorkspace?.destroy(); databaseWorkspace = undefined; databaseRoute = undefined; recordSource = undefined;
   databaseBack.hidden = true; databaseMount.hidden = true; databaseMount.replaceChildren(); recordProperties.hidden = true;
+  parentLink.hidden = true; hidePageHeader();
   assets.clear();
-  if (vaultId !== id) collapsedPages.clear();
-  vaultId = id; vault = next; pages = loaded; databases = resources;
-  setExternalLibrary(references);
+  referenceIndex?.abort();
+  if (vaultId !== id) {
+    previousRoutes.length = 0; expandedPages.clear();
+    referenceParser.clear(); setExternalLibrary({ revision: "", entities: [], warnings: [] });
+  }
+  vaultId = id; vault = next; pages = snapshot.pages; databases = snapshot.databases;
+  referenceParser.retain(pages);
+  loadedSyncGeneration = snapshot.generation;
   await refreshPeople();
-  setupRequired = !mobileNotebookReady(await next.sync.status());
+  const syncStatus = await next.sync.status();
+  setupRequired = !mobileNotebookReady(syncStatus);
   app.dataset.connected = String(!setupRequired);
   const empty = app.querySelector<HTMLElement>(".mobile-empty")!;
   empty.innerHTML = setupRequired
     ? `<img src="${notdownIcon}" alt=""><h1>Connect your cloud notebook</h1><p>Use the same cloud notebook as your computer.</p><button type="button" class="mobile-primary" data-action="sync">Set up cloud sync</button>`
     : `<img src="${notdownIcon}" alt=""><h1>Your notebook is connected.</h1><p>New pages sync with your computer.</p><button type="button" class="mobile-primary" data-action="new">Create a page</button>`;
-  if (!setupRequired) stopSync = installSyncScheduler(syncHooks(next));
+  if (syncStatus.signedIn && syncStatus.vaultId) stopSync = installSyncScheduler(syncHooks(next));
   localStorage.setItem("notdown-mobile-active-vault", id);
-  await refreshNotebookName(); search.value = ""; renderPages();
+  await refreshNotebookName(syncStatus); search.value = ""; renderPages();
   if (setupRequired) {
+    previousRoutes.length = 0; viewHash = ""; history.replaceState(null, "", location.pathname + location.search);
     mount.hidden = true; mount.replaceChildren(); empty.hidden = false;
-    for (const selector of [".mobile-page-meta", ".mobile-tools", "#mobile-recovery"]) app.querySelector<HTMLElement>(selector)!.hidden = true;
+    for (const selector of [".mobile-tools", "#mobile-recovery"]) app.querySelector<HTMLElement>(selector)!.hidden = true;
     await showSync(); return;
   }
   const last = localStorage.getItem(`notdown-mobile-last-page:${id}`);
-  const route = localStorage.getItem(`notdown-mobile-last-route:${id}`), databaseId = route?.match(/^#database\/([^#]+)(?:#pages)?$/)?.[1];
-  if (route === "#graph") await openGraph();
-  else if (route === "#databases" || databaseId && databases.some(item => item.id === decodeURIComponent(databaseId))) await openDatabases(databaseId ? decodeURIComponent(databaseId) : undefined, route?.endsWith("#pages"));
-  else if (pages.length) await openPage(pages.find(page => page.id === last)?.id ?? pages[0].id);
-  else {
-    closeDialogs(); mount.hidden = true; mount.replaceChildren();
-    app.querySelector<HTMLElement>(".mobile-empty")!.hidden = false;
-    for (const selector of [".mobile-page-meta", ".mobile-tools", "#mobile-recovery"]) app.querySelector<HTMLElement>(selector)!.hidden = true;
+  const route = localStorage.getItem(`notdown-mobile-last-route:${id}`);
+  if (!route || !await openRoute(route, "restore")) {
+    if (pages.length) await openPage(pages.find(page => page.id === last)?.id ?? pages[0].id, "restore");
+    else {
+      viewHash = ""; history.replaceState(null, "", location.pathname + location.search);
+      closeDialogs(); mount.hidden = true; mount.replaceChildren(); empty.hidden = false;
+      for (const selector of [".mobile-tools", "#mobile-recovery"]) app.querySelector<HTMLElement>(selector)!.hidden = true;
+    }
   }
+  updateReferences(snapshot.readReferences);
 }
 function syncHooks(selectedVault: MobileVault): SyncHooks {
   return {
@@ -525,7 +804,7 @@ function syncHooks(selectedVault: MobileVault): SyncHooks {
       if (selectedVault !== vault || native && !(await NativeVault.appState()).foreground || !await save()) return false;
       return selectedVault === vault && (!native || (await NativeVault.appState()).foreground);
     },
-    afterSync: async () => {
+    afterSync: async result => {
       if (selectedVault !== vault) return;
       if (setupRequired) {
         if (mobileNotebookReady(await selectedVault.sync.status())) {
@@ -534,27 +813,30 @@ function syncHooks(selectedVault: MobileVault): SyncHooks {
         }
         return;
       }
-      const active = session, activeDatabase = databaseRoute, activeGraph = graphActive, activeView = viewSelect.value as PageView;
-      const [latest, resources, references] = await Promise.all([selectedVault.list(), selectedVault.databases.list(), selectedVault.externalEntities.list()]);
+      if (native && result?.downloaded === 0 && result.uploaded === 0 && result.conflicts === 0 && loadedSyncGeneration === selectedVault.syncStore.contentGeneration) return;
+      const active = session, activeDatabase = databaseRoute, activeGraph = graphActive, activeLibrary = libraryActive, activeView = viewSelect.value as PageView;
+      const { pages: latest, databases: resources, readReferences, generation } = await selectedVault.navigationSnapshot();
       if (selectedVault !== vault) return;
-      setExternalLibrary(references);
+      updateReferences(readReferences);
       await refreshPeople();
-      if (selectedVault !== vault || session !== active || databaseRoute !== activeDatabase || graphActive !== activeGraph || viewSelect.value !== activeView || !capture() || session?.dirty || session?.saving || session?.failure || databaseWorkspace?.dirty || workspace?.blocks.databaseViewsDirty) return;
-      pages = latest; databases = resources; pageListDirty = true; renderPages();
+      if (selectedVault !== vault || session !== active || databaseRoute !== activeDatabase || graphActive !== activeGraph || libraryActive !== activeLibrary || viewSelect.value !== activeView || !capture() || session?.dirty || session?.saving || session?.failure || databaseWorkspace?.dirty || workspace?.blocks.databaseViewsDirty) return;
+      pages = latest; databases = resources; loadedSyncGeneration = generation; pageListDirty = true; renderPages();
+      referenceParser.retain(pages);
       const current = latest.find(page => page.id === active?.draft.id);
       // Inline databases and record schemas can change independently of their host page.
-      if (!activeGraph && !activeDatabase && current && active && !current.dataSourceId && current.revision === active.base.revision && !mount.querySelector(".pm-object-database")) return;
-      if (!activeGraph && !activeDatabase && !active && !latest.length) return;
+      if (!activeGraph && !activeLibrary && !activeDatabase && current && active && !current.dataSourceId && current.revision === active.base.revision && !mount.querySelector(".pm-object-database")) { renderParentLink(); renderBacklinks(); return; }
+      if (!activeGraph && !activeLibrary && !activeDatabase && !active && !latest.length) return;
       // Only the short local reload is inert; typing during the network transfer remains editable and recoverable.
       mount.inert = true; databaseMount.inert = true; title.disabled = true;
       const reopenSync = syncDialog?.open;
       try {
         assets.clear();
-        if (activeGraph) await openGraph();
-        else if (activeDatabase && (!activeDatabase.id || resources.some(item => item.id === activeDatabase.id))) await openDatabases(activeDatabase.id);
-        else if (activeDatabase) await openDatabases();
-        else if (current) { await openPage(current.id); if (activeView !== "document") await switchPageView(activeView); }
-        else if (!active && latest.length) await openPage(latest[0].id);
+        if (activeGraph) openGraph("restore");
+        else if (activeLibrary) openLibrary("restore");
+        else if (activeDatabase && (!activeDatabase.id || resources.some(item => item.id === activeDatabase.id))) await openDatabases(activeDatabase.id, activeDatabase.showPages, "restore");
+        else if (activeDatabase) await openDatabases(undefined, false, "restore");
+        else if (current) { await openPage(current.id, "restore"); if (activeView !== "document") await switchPageView(activeView); }
+        else if (!active && latest.length) await openPage(latest[0].id, "restore");
         else if (active) await switchVault(vaultId, selectedVault);
       } finally { mount.inert = false; databaseMount.inert = false; title.disabled = false; if (reopenSync && syncDialog?.isConnected && !syncDialog.open) syncDialog.showModal(); }
     },
@@ -582,16 +864,28 @@ async function newPage(parent?: Page) {
   const page = await vault.create({ title: "Untitled page", body: "", syntax: { ...defaultSyntax(), variant: "notdown" }, ...(parent ? { parent: parent.id, parentRevision: parent.revision } : {}) });
   pages = await vault.list(); await openPage(page.id); workspace?.blocks.focus();
 }
-function showMenu(heading: string, buttons: { label: string; action: () => void; disabled?: boolean; danger?: boolean }[], note?: string) {
+function showMenu(heading: string, buttons: { label: string; action: () => void; disabled?: boolean; danger?: boolean; pressed?: boolean }[], note?: string) {
   editingTools.closePanel();
   dismissKeyboard();
   closeDialogs(); app.querySelector("#mobile-menu-title")!.textContent = heading;
   const container = app.querySelector<HTMLElement>("#mobile-menu-items")!; container.replaceChildren();
   if (note) { const text = document.createElement("p"); text.className = "mobile-sheet-note"; text.textContent = note; container.append(text); }
-  for (const item of buttons) { const button = document.createElement("button"); button.type = "button"; button.textContent = item.label; button.disabled = !!item.disabled; if (item.danger) button.className = "mobile-danger"; button.onclick = () => { menu.close(); item.action(); }; container.append(button); }
+  for (const item of buttons) {
+    const button = document.createElement("button");
+    button.type = "button"; button.textContent = item.label; button.disabled = !!item.disabled;
+    if (item.danger) button.className = "mobile-danger";
+    if (item.pressed !== undefined) button.setAttribute("aria-pressed", String(item.pressed));
+    button.onclick = () => { menu.close(); item.action(); };
+    container.append(button);
+  }
   container.scrollTop = 0;
   menu.showModal();
 }
+
+app.addEventListener(touchBlockMenuEvent, event => {
+  const { title, items } = (event as CustomEvent<TouchBlockMenu>).detail;
+  showMenu(title, items.map(item => ({ ...item, action: () => applied(item.run()) })));
+});
 
 function mountDialectPicker() {
   if (!workspace || !session) return;
@@ -728,18 +1022,19 @@ async function pageAction(action: "settings" | "favorite" | "duplicate" | "child
 }
 const actions: Record<string, () => void | Promise<unknown>> = {
   pages: () => { editingTools.closePanel(); dismissKeyboard(); renderPages(); drawer.showModal(); }, new: () => newPage(),
-  databases: async () => { if (await leavePage()) await openDatabases(); },
-  "new-database": () => createDatabase(),
   "switch-notebook": showNotebookPicker,
+  cover: chooseCover,
   more: () => {
     showMenu("Notebook", [
       { label: "New page", action: () => enqueue(newPage) },
       { label: "Switch notebook", action: () => enqueue(showNotebookPicker) },
+      { label: "Vault", action: () => visitRoute("#vault") },
+      { label: "Attachments", action: () => enqueue(showAttachments) },
       { label: "Databases", action: () => enqueue(async () => { if (await leavePage()) await openDatabases(); }) },
       { label: "New database", action: () => enqueue(() => createDatabase()) },
       { label: "New wiki", action: () => enqueue(() => createDatabase(undefined, "wiki")) },
-      { label: "Graph", action: () => enqueue(openGraph) },
-      ...(session && !graphActive ? [
+      { label: "Graph", action: () => visitRoute("#graph") },
+      ...(session && !graphActive && !libraryActive ? [
         { label: "Page settings", action: () => enqueue(() => pageAction("settings")) },
         { label: session.draft.favorite ? "Remove from Favorites" : "Add to Favorites", action: () => enqueue(() => pageAction("favorite")) },
         { label: "New subpage", action: () => enqueue(() => pageAction("child")) },
@@ -749,13 +1044,13 @@ const actions: Record<string, () => void | Promise<unknown>> = {
       ] : []),
       { label: favoritesOnly ? "Show all pages" : "Favorites", action: () => { favoritesOnly = !favoritesOnly; pageListDirty = true; renderPages(); drawer.showModal(); } },
       { label: "Trash", action: () => enqueue(async () => { if (await leavePage()) await openMobileTrash(vault, async () => { await refreshPages(); renderPages(); }); }) },
-      ...(session && !session.draft.databaseId && !session.draft.dataSourceId ? [{ label: "Turn into wiki", action: () => enqueue(async () => { if (!await leavePage() || !session) return; const page = session.base; await vault.databases.turnIntoWiki(page.id, page.revision); await refreshPages(); await openPage(page.id); }) }] : []),
-      ...(session?.draft.wiki ? [{ label: "Undo wiki", action: () => enqueue(async () => { if (!await leavePage() || !session) return; const page = session.base, snapshot = await vault.databases.get(page.databaseId!); await vault.databases.undoWiki(snapshot.database.id, { baseRevision: snapshot.database.revision, hostRevision: page.revision }); await refreshPages(); await openPage(page.id); }) }] : []),
+      ...(session && !graphActive && !libraryActive && !session.draft.databaseId && !session.draft.dataSourceId ? [{ label: "Turn into wiki", action: () => enqueue(async () => { if (!await leavePage() || !session) return; const page = session.base; await vault.databases.turnIntoWiki(page.id, page.revision); await refreshPages(); await openPage(page.id); }) }] : []),
+      ...(session?.draft.wiki && !graphActive && !libraryActive ? [{ label: "Undo wiki", action: () => enqueue(async () => { if (!await leavePage() || !session) return; const page = session.base, snapshot = await vault.databases.get(page.databaseId!); await vault.databases.undoWiki(snapshot.database.id, { baseRevision: snapshot.database.revision, hostRevision: page.revision }); await refreshPages(); await openPage(page.id); }) }] : []),
       { label: "Import Markdown", action: () => actions.import() },
       { label: "Export notebook ZIP", action: () => enqueue(backup) },
       { label: "Cloud sync", action: () => enqueue(showSync) },
     ], "Notes are saved on this device. A running sync can continue with the screen off. Export a separate backup before uninstalling.");
-    mountPageViewPicker(); mountDialectPicker();
+    if (!graphActive && !libraryActive) { mountPageViewPicker(); mountDialectPicker(); }
   },
   sync: showSync,
   save: async () => { await save(); }, retry: async () => { if (capture()) await session?.retry(); },
@@ -773,10 +1068,12 @@ app.addEventListener("click", event => {
 search.oninput = renderPages;
 title.oninput = () => {
   if (!session || !workspace || !title.value.trim()) return;
-  workspace.setPageTitle(title.value.trim());
+  workspace.setPageTitle(title.value);
   const snapshot = workspace.capture(); change(snapshot.source, snapshot.config);
 };
 title.onblur = () => { if (!title.value.trim()) title.value = session?.draft.title ?? ""; };
+title.onkeydown = event => workspace?.handleTitleInput(event, title);
+title.onbeforeinput = event => workspace?.handleTitleInput(event, title);
 
 for (const dialog of [drawer, menu]) dialog.addEventListener("click", event => { if (event.target === dialog) { const rect = dialog.getBoundingClientRect(); if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) dialog.close(); } });
 app.querySelector<HTMLInputElement>("#mobile-import")!.onchange = event => {
@@ -824,15 +1121,21 @@ window.addEventListener("notdown:back", () => {
   if (!native && dismissKeyboard()) { enqueue(save); return; }
   enqueue(async () => {
     if (setupRequired) { if (native) await NativeVault.background(); return; }
-    if (syncDialog?.open) { syncDialog.close(); return; }
-    const pageDialog = document.querySelector<HTMLDialogElement>(".mobile-page-dialog[open]");
-    if (pageDialog) { closeMobileDialog(pageDialog); return; }
-    const databaseDialog = document.querySelector<HTMLDialogElement>(".database-dialog[open]");
-    if (databaseDialog) { databaseDialog.close(); return; }
-    if (menu.open) { menu.close(); return; }
+    const dialog = document.activeElement?.closest<HTMLDialogElement>("dialog[open]")
+      ?? Array.from(document.querySelectorAll<HTMLDialogElement>("dialog[open]")).at(-1);
+    if (dialog) {
+      if (dialog.dispatchEvent(new Event("cancel", { cancelable: true }))) dialog.close();
+      return;
+    }
     if (editingTools.backOneLevel()) return;
-    if (drawer.open) { drawer.close(); if (native && await leavePage()) await NativeVault.background(); return; }
-    if (await leavePage()) { renderPages(); drawer.showModal(); }
+    if (!await leavePage()) return;
+    while (previousRoutes.length) {
+      const previous = previousRoutes.at(-1)!;
+      const restored = previous !== viewHash && await openRoute(previous, "restore");
+      previousRoutes.pop();
+      if (restored) return;
+    }
+    if (native) await NativeVault.background();
   });
 });
 document.addEventListener("visibilitychange", () => { if (document.hidden) void save().catch(tell); });
@@ -843,31 +1146,23 @@ window.addEventListener("hashchange", () => {
   const requested = location.hash;
   if (requested === viewHash || app.dataset.ready !== "true") return;
   // Restore the visible route until pending edits have passed their original CAS checks.
-  history.replaceState(null, "", viewHash || location.pathname);
-  void enqueue(async () => {
-    if (!await leavePage()) return;
-    if (requested === "#graph") await openGraph();
-    else if (requested === "#databases") await openDatabases();
-    else {
-      const route = requested.match(/^#(page|database)\/([^#]+)(?:#pages)?$/);
-      if (route?.[1] === "database") await openDatabases(decodeURIComponent(route[2]), requested.endsWith("#pages"));
-      else if (route) await openPage(decodeURIComponent(route[2]));
-    }
-  });
+  history.replaceState(null, "", viewHash || location.pathname + location.search);
+  if (!setupRequired) void visitRoute(requested);
 });
 document.addEventListener("notdown-database-record-saved", event => {
   const saved = (event as CustomEvent<Page>).detail;
-  if (saved?.id) databaseChanged(saved);
+  if (saved?.id) updateListedPage(saved);
 });
 document.addEventListener("notdown-database-updated", event => {
   const snapshot = (event as CustomEvent).detail;
   if (!snapshot?.database?.id) return;
   databases = databases.map(database => database.id === snapshot.database.id ? snapshot.database : database);
-  if (snapshot.hostPage) databaseChanged(snapshot.hostPage);
+  if (snapshot.hostPage) updateListedPage(snapshot.hostPage);
 });
 const viewport = () => {
   const height = window.visualViewport?.height ?? window.innerHeight;
   document.documentElement.style.setProperty("--mobile-height", `${height}px`);
+  updateCoverToolbar();
 };
 window.visualViewport?.addEventListener("resize", viewport); window.addEventListener("resize", viewport); viewport();
 

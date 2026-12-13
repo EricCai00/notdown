@@ -2,7 +2,7 @@ import { createEditorNode, editorKind } from "../../src/document/node-identity";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Schema, type Node as PMNode } from "prosemirror-model";
-import { EditorState, TextSelection, type Command } from "prosemirror-state";
+import { EditorState, NodeSelection, TextSelection, type Command } from "prosemirror-state";
 import { history, undo } from "prosemirror-history";
 import { editorSchema } from "../../src/document/editor-schema.js";
 import {
@@ -12,6 +12,7 @@ import {
 } from "../../src/document/editor-markdown.js";
 import {
   blockAtPos,
+  changeSelectedBlockIndent,
   deleteEditorBlock,
   deleteEditorBlocks,
   duplicateEditorBlock,
@@ -312,18 +313,30 @@ test("duplicating a parent duplicates descendants and can be undone atomically",
   assert.ok(run(undo, result).doc.eq(document));
 });
 
-test("Tab nests the selected item and all descendants into the previous sibling", () => {
-  const item = li("Moving", [ul(li("Child"))], true);
+test("Tab nests the caret row and makes its immediate child items siblings", () => {
+  const child = li("Child", [ul(li("Grandchild"))]);
+  const item = li("Moving", [ul(child)], true);
   const document = doc(
     ul(li("Parent", [ul(li("Existing"))]), item, li("Tail")),
   );
   const result = run(indentEditorBlock, stateFor(document, "Moving"));
   assert.ok(
     result.doc.eq(
-      doc(ul(li("Parent", [ul(li("Existing"), item)]), li("Tail"))),
+      doc(ul(li("Parent", [ul(li("Existing"), li("Moving", [], true), child)]), li("Tail"))),
     ),
   );
   assert.ok(run(undo, result).doc.eq(document));
+});
+
+test("Tab keeps promoted child items in their original list kind", () => {
+  const children = ol(3, li("Numbered"));
+  const document = doc(ul(li("Parent"), li("Moving", [children]), li("Tail")));
+  const state = run(indentEditorBlock, stateFor(document, "Moving"));
+  assert.ok(state.doc.eq(doc(ul(li("Parent", [ul(li("Moving")), children]), li("Tail")))));
+  assert.equal(
+    editorFingerprint(parseEditorMarkdown(serializeEditorMarkdown(state.doc))),
+    editorFingerprint(state.doc),
+  );
 });
 
 test("Shift Tab follows the list tree model, bringing following siblings under the lifted row", () => {
@@ -472,6 +485,67 @@ test("multi-row movement retains order, descendants and one-step undo", () => {
     moveEditorBlocks(state, [first, second], first + 8, "inside"),
     null,
   );
+});
+
+test("list indentation keeps the selected group together at list boundaries", () => {
+  const original = doc(ul(li("Parent", [ul(li("First"), li("Second"), li("Following"))]), li("Tail")));
+  const state = stateFor(original);
+  const rows = (...labels: string[]) => labels.map(label => pos(original, label));
+  assert.equal(changeSelectedBlockIndent(state, rows("First", "Second"), false), null);
+  assert.equal(changeSelectedBlockIndent(state, rows("First", "Following"), true), null);
+
+  const lifted = changeSelectedBlockIndent(state, rows("Second", "First"), true);
+  assert.ok(lifted);
+  assert.ok(lifted.tr.doc.eq(doc(ul(li("Parent"), li("First"), li("Second", [ul(li("Following"))]), li("Tail")))));
+  assert.deepEqual(lifted.positions.map(position => lifted.tr.doc.nodeAt(position)?.textContent), ["First", "SecondFollowing"]);
+});
+
+test("Tab on a text range ending at the start of a list row leaves that row in place", () => {
+  const original = doc(ul(li("Anchor"), li("First"), li("Second"), li("Tail")));
+  const state = stateFor(original);
+  const range = TextSelection.create(original, pos(original, "First") + 2, pos(original, "Tail"));
+  const indented = run(indentEditorBlock, state.apply(state.tr.setSelection(range)));
+  assert.ok(indented.doc.eq(doc(ul(li("Anchor", [ul(li("First"), li("Second"))]), li("Tail")))));
+  assert.equal(indented.selection.$from.parentOffset, 2);
+  assert.equal(indented.selection.$to.parent.textContent, "Second");
+  assert.equal(indented.selection.$to.parentOffset, "Second".length);
+});
+
+test("block selections move a child page, divider and list together and keep the selected resource", () => {
+  const page = schema.nodes["block.child_page"].create({ target: "01234567-89ab-4def-8123-456789abcdef", label: "Subpage" });
+  const divider = schema.nodes["block.divider"].create();
+  const task = li("Parent", [], true), list = ul(li("Bullet"));
+  const before = ul(task).nodeSize;
+  const original = doc(ul(task), page, divider, list, p("Tail"));
+  const options = { allowTextParent: false };
+  const changed = changeSelectedBlockIndent(stateFor(original), [before, before + 1, before + 2], false, options);
+  assert.ok(changed);
+  assert.ok(changed.tr.doc.eq(doc(ul(li("Parent", [page, divider, list], true)), p("Tail"))));
+  assert.deepEqual(changed.positions.map(pos => changed.tr.doc.nodeAt(pos)?.type.name),
+    ["block.child_page", "block.divider", "block.bullet_list_item"]);
+  assert.ok(changed.tr.selection instanceof NodeSelection && changed.tr.selection.node === page);
+  const next = stateFor(original).apply(changed.tr);
+  const restored = changeSelectedBlockIndent(next, changed.positions, true, options);
+  assert.ok(restored?.tr.doc.eq(original));
+  assert.ok(run(undo, next).doc.eq(original));
+
+  const plain = doc(p("Host"), page);
+  assert.equal(changeSelectedBlockIndent(stateFor(plain), [plain.firstChild!.nodeSize], false, options), null);
+  const group = schema.nodes["structure.nested_block"].create(null, [p("Host"), page, p("Sibling")]);
+  const nested = doc(group, p("Tail"));
+  const groupState = stateFor(nested);
+  const selected = groupState.apply(groupState.tr.setSelection(NodeSelection.create(nested, p("Host").nodeSize + 1)));
+  const lifted = run(outdentEditorBlock, selected);
+  const remaining = group.type.create(null, [p("Host"), p("Sibling")]);
+  assert.ok(lifted.doc.eq(doc(remaining, page, p("Tail"))));
+  assert.ok(lifted.selection instanceof NodeSelection && lifted.selection.node === page);
+
+  // A quote has no required title. Its first child can itself be a page.
+  const quote = schema.nodes["block.quote"].create(null, [page, p("Quote text")]);
+  const quoted = stateFor(doc(quote, p("Tail")));
+  assert.equal(blockAtPos(quoted.doc, 1)?.node, page);
+  const fromQuote = changeSelectedBlockIndent(quoted, [1], true, options);
+  assert.ok(fromQuote?.tr.doc.eq(doc(quote.type.create(null, p("Quote text")), page, p("Tail"))));
 });
 
 test("multi-row placement preserves mixed blocks and opaque payloads", () => {

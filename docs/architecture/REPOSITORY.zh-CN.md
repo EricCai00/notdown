@@ -15,6 +15,7 @@ Android 与桌面共用本仓库和 npm 依赖，通过同一 Vite 配置的 `mo
 | `markdown-lab.html` | [src/markdown-lab/main.ts](../../src/markdown-lab/main.ts) | 渲染器与 HTML 输出对照 |
 | `npm run dev` / `npm start` | [server/index.ts](../../server/index.ts) | 本地知识库与 HTTP API |
 | `npm run mcp` | [server/mcp.ts](../../server/mcp.ts) | MCP 桥接 |
+| `npm run mcp:build` | [scripts/build-agent-plugin.mjs](../../scripts/build-agent-plugin.mjs) | 打包 stdio 桥接程序和位于 `src/integrations/notdown-agent/` 的本机插件 |
 | `npm run desktop` | [src/desktop/main.ts](../../src/desktop/main.ts) | Electron 主进程、知识库选择与本地服务生命周期 |
 | `npm run mobile:dev` / `npm run android:build` | [src/mobile/main.ts](../../src/mobile/main.ts) | 手机浏览器预览 / Capacitor Android 应用 |
 
@@ -38,7 +39,7 @@ Android 与桌面共用本仓库和 npm 依赖，通过同一 Vite 配置的 `mo
 | `src/markdown-lab/` | Lab 专属界面、请求契约及滚动映射 |
 | `src/catalog/` | 内容目录、语法条目、关系和来源说明 |
 | `src/shared/` | 共用类型、API 客户端、图标与文本工具 |
-| `src/integrations/` | 外部格式集成，目前为 MyBase 导出 |
+| `src/integrations/` | MyBase 导出，以及可移植的 Notdown 助手插件清单和技能 |
 | `src/assets/` | Vite 构建时引用的图片、光标等静态资源 |
 | `public/page-covers/` | 内置封面 Gallery 的图片与缩略图；使用稳定 URL，以便页面 YAML 中的封面路径在重新构建后仍有效 |
 | `server/` | Node 知识库装配与文件系统适配、服务端抓取与集成、HTTP API 和 MCP |

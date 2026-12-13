@@ -55,10 +55,12 @@
 
 ## Notion v2 的保存规则
 
-`syntax.notionVersion: "v2"` 使用[官方 Notion-flavored Markdown](https://developers.notion.com/guides/data-apis/notion-flavored-markdown)。v1 Enhanced Markdown 与 v2 的标签有所不同；保留页面已有版本，不通过编辑自动切换版本。
+`syntax.notionVersion: "v2"` 选择 Notion-flavored Markdown。v2 规范用块标签表达属性、子块和有意义的首尾空白。普通待办使用任务列表标记，带颜色的待办使用标签。编辑时沿用页面已保存的格式版本。[Notion-flavored Markdown 官方规范](https://developers.notion.com/guides/data-apis/notion-flavored-markdown)。
 
-新建或编辑的普通标题、无子块的列表与引用、任务、粗斜体和删除线、普通图片、无颜色公式及可无损表达的表格优先输出 Markdown。普通表格需要完整首行表头、规则行列、单段单元格，无列宽、颜色和其他属性；其他表格保留官方表格载体。粗斜体与删除线先用 Markdown 序列化，再用同一 v2 行内解析器校验；不能恢复相同内容和标记时使用官方 `<b>` / `<i>` / `<s>`，包括边缘空白和标记交错的歧义情况。
+v2 写入器对普通标题、单层列表、待办、简单引用、行内强调、普通图片、公式以及首行完整作表头的规则表格优先使用 Markdown。在 Notdown 页面上，这一顺序也适用于嵌套列表、待办与编号的混合层级，以及多段引用。写入器会核对页面能否读回相同的结构和属性。详见[新输入的写法](NOTDOWN-SUPERSET.zh-CN.md#新输入的写法)。
 
-`<u>`、`<span color="…">`、带属性或子块的 `<p>` / `<h1>`–`<h4>` / `<quote>` / `<li>`、toggle、callout、分栏、提及、音视频及其他专属对象仍按官方标签表达。Notdown 扩展仍受 `variant` 边界控制。原文保留机制优先于规范化：未编辑的旧块、未知字段、代码围栏及未知结构不因相邻编辑而改写，不遍历或迁移用户知识库。
+标签可保留有意义的首尾空白、有歧义的行内样式、块颜色、单元格样式和 Notion 专属对象。严格 Notion 方言继续使用官方格式的写入器。编辑相邻内容时，未改动的块会保留原文，包括导入时已有的标签列表。
+
+在 Notdown 方言中，同一标签列表可以包含普通条目和待办。勾选或取消勾选会保留待办的位置和子块。严格的 Notion Markdown 方言保存复杂列表时，会把待办放在相邻的标签列表之间。
 
 回归覆盖：`tests/unit/notion-v2.test.ts` 与 `tests/e2e/mobile.spec.ts`。

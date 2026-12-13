@@ -1,4 +1,4 @@
-import { isMap, parseDocument } from "yaml";
+import { isMap, isScalar, parseDocument, stringify } from "yaml";
 import { mmdMetadataKey } from "./mmd-metadata";
 import { syntaxFormat, type SyntaxConfig } from "./config";
 import { documentMetadata } from "../features/metadata/document-metadata";
@@ -51,13 +51,23 @@ export function editMetadata(raw: string, form: string, key: string, value: stri
     return ["title", "author", "date"].map(k => "% " + values[k].replace(/\n/g, "\n  ")).join("\n");
   }
   if (form === "yaml") {
-    const header = /^---[^\n]*\n/.exec(raw)?.[0] || "---\n", footer = /\n(?:---|\.\.\.)\s*$/.exec(raw)?.[0] || "\n---";
-    const doc = parseDocument(raw.slice(header.length, raw.length - footer.length));
+    const header = /^---[^\n]*\n/.exec(raw)?.[0] || "---\n", footer = /\r?\n(?:---|\.\.\.)\s*$/.exec(raw)?.[0] || "\n---";
+    const content = raw.slice(header.length, raw.length - footer.length);
+    const doc = parseDocument(content);
     if (doc.errors.length) throw new Error("Fix the YAML source before editing its fields.");
     const previous = doc.get(key);
     if (typeof previous === "boolean" && !/^(true|false)$/.test(value)) throw new Error("Enter true or false for a boolean property.");
     if (typeof previous === "number" && (value.trim() === "" || !Number.isFinite(Number(value)))) throw new Error("Enter a number for a numeric property.");
-    doc.set(key, typeof previous === "number" ? Number(value) : typeof previous === "boolean" ? value === "true" : value); return header + doc.toString().trimEnd() + footer;
+    const next = typeof previous === "number" ? Number(value) : typeof previous === "boolean" ? value === "true" : value;
+    const scalar = doc.get(key, true);
+    if (isScalar(scalar) && scalar.range && !/[\r\n]/.test(value + content.slice(scalar.range[0], scalar.range[1]))) {
+      const replacement = isMap(doc.contents) && doc.contents.flow && typeof next === "string"
+        ? JSON.stringify(next) : stringify(next, { lineWidth: 0, defaultStringType: scalar.type }).trimEnd();
+      return header + content.slice(0, scalar.range[0]) + replacement + content.slice(scalar.range[1]) + footer;
+    }
+    doc.set(key, next);
+    const newline = header.endsWith("\r\n") ? "\r\n" : "\n";
+    return header + doc.toString().replace(/\n$/, "").replace(/\r?\n/g, newline) + footer;
   }
   const lines = raw.split(/\r?\n/); let begin = -1, end = lines.length;
   for (let i = 0; i < lines.length; i++) {

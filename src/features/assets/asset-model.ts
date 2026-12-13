@@ -1,5 +1,5 @@
 import { vaultAssetUrl } from "../../shared/vault-url";
-export type AssetKind = "image" | "audio" | "video" | "pdf" | "html" | "file";
+export type AssetKind = "image" | "audio" | "video" | "pdf" | "handwriting" | "html" | "file";
 export type AssetReference = {
   pageId: string; title: string; trashed: boolean; locations: string[];
 };
@@ -15,7 +15,7 @@ export type VaultAsset = {
   missing: boolean;
   references: AssetReference[];
 };
-export type AssetLibrary = { assets: VaultAsset[]; warnings: string[] };
+export type AssetLibrary = { assets: VaultAsset[]; warnings: string[]; referencesPending?: boolean };
 
 /** Canonical vault path, without interpreting remote URLs or escaping the assets tree. */
 export function localAssetPath(value: unknown): string | undefined {
@@ -37,6 +37,7 @@ export function assetKind(path: string, contentType = ""): AssetKind {
   if (/^image\//.test(contentType) || /^(png|jpe?g|gif|webp|avif|svg|bmp|ico|tiff?)$/.test(extension || "")) return "image";
   if (/^audio\//.test(contentType) || /^(mp3|m4a|ogg|wav|flac|aac)$/.test(extension || "")) return "audio";
   if (/^video\//.test(contentType) || /^(mp4|webm|mov|m4v)$/.test(extension || "")) return "video";
+  if (extension === "note") return "handwriting";
   if (extension === "pdf" || contentType === "application/pdf") return "pdf";
   if (/^html?$/.test(extension || "") || contentType === "text/html") return "html";
   return "file";

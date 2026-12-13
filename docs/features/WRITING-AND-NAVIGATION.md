@@ -10,13 +10,17 @@ This guide covers everyday editing and page organization. Available features dep
 
 Ordinary page navigation reads the destination and its ancestors from disk before opening it, so external body edits and inherited Trash status are checked without waiting for the entire vault index. Sidebar details and backlinks refresh shortly afterward; rapid switches combine those refreshes. The background index never replaces the mounted editor or advances its revision. Pending input is still saved before switching, and stale revisions still produce recoverable conflicts. Database pages, legacy identities and uncertain file mappings retain the complete validation path; older servers retain full-list navigation.
 
-After the initial load, index refreshes transfer only changed pages and reuse unchanged Markdown decoding and sidebar rows. Adding or renaming pages re-resolves backlink targets without reparsing unchanged bodies. The initial load, indexing and opening complex documents still depend on vault and document size.
+At startup, a single vault scan supplies both the page tree and the database catalog. The first destination opens before reference indexing begins. Initial external-reference indexing reuses that scan, and the desktop app parses those Markdown references in a worker thread outside the vault lock. After the document opens, backlinks and date reminders share a background worker. You can switch pages while it parses the Markdown, and only backlinks for the current page appear. A Handwriting block loads its local `.note` when it approaches the visible area. Later catalog checks transfer changed pages and reuse unchanged Markdown decoding and sidebar rows. Adding or renaming pages re-resolves backlink targets without reparsing unchanged bodies. The initial disk scan and rendering time depend on the vault and document size.
+
+Opening **Vault**, or switching its layouts, first displays the current workspace list after saving pending input. A background disk refresh then updates the results without replacing the filter input or another page opened in the meantime. Contact and external-reference refreshes do not block these transitions. List property names load together in the background; older servers use bounded individual requests.
 
 Sidebar page, favorite and database view titles stay on one line, with an ellipsis when space runs out. Hovering or focusing a row makes room for its action buttons without increasing the row height.
 
 The vault **List** resolves database property storage keys through each page's own data source and shows the property names. Names appear as smaller, muted labels beside darker values. Select, Status and Multi-select show option names; dates, checkboxes and linked pages use readable values. Ordinary page properties retain their authored names. Hover a label or value to read its full text. Filtering also matches these displayed names and values. This is a read-only presentation and does not rename stored keys or edit pages.
 
 ## Vault gallery
+
+Gallery cards reserve their preview space immediately. Markdown previews are generated one at a time for cards near the visible area; scrolling loads later cards, and leaving the gallery cancels pending previews. The complete source is still parsed for each requested preview, so a single unusually large or complex page can still take time.
 
 The vault **Gallery** shows page icons beside titles and defaults to **First image**, falling back to the first body block when no image exists. The toolbar’s **Card preview** selector also offers **First block**, **Page preview**, **Page cover**, and **None**. **Page preview** displays consecutive body blocks from the beginning until the preview frame is filled; overflow is clipped without expanding the card or adding scrolling. The browser remembers this choice for the current vault and retains existing explicit choices. Images and video can appear as previews; active embeds and controls are disabled. Metadata title blocks are excluded, empty pages keep an empty preview, and source files remain unchanged.
 
@@ -70,7 +74,9 @@ Upper right corner of the normal page **Page options（…）→ View → Full w
 
 Three views share draft and undo history. Pending input is collected before switching views, pages, or performing a save; Source/Page projection and reading outlines are updated after a brief pause in input. Continuous input will be combined into an undo step, and new lines and independent edits will be a new step. Character-by-character scrolling correspondence is not guaranteed for complex or reflowed content.
 
-The **view button in the top bar**, beside the save status, shows the current view's icon and name. Open it to choose Page, Outline, Mind map, Markdown source, or Source and page (Split); the current choice has a check mark. The button is also available on Wiki Home, and hides on vault and database collection screens. On narrow screens it collapses to an icon. Enter/Space opens the menu, arrow keys move between choices, and Escape closes it and restores focus.
+On desktop and in the browser, the **star** at the top right adds the current page to **Favorites** in the sidebar. A filled star means the page is a favorite. Click it again to remove the page from Favorites.
+
+The **view button** shows the current view's icon. Hover to see its name, or open the menu to choose Page, Outline, Mind map, Markdown source, or Source and page (Split). The current choice has a check mark. The button is available on ordinary pages and Wiki Home. Enter or Space opens the menu, the arrow keys move between choices, and Escape closes it and restores focus. The adjacent file icon opens the source file menu.
 
 In the desktop and browser versions, **Workspace settings → Editing → Markdown controls** independently controls the editor's **View switcher** (Source / Split / Page), **Dialect selector**, and **Extensions button**. All three are hidden by default; existing saved choices are retained. Changes take effect immediately and are saved locally without modifying pages or Markdown files. When all three are off, the control row collapses unless notebook execution actions are available. The top bar view button remains available; **Page options（…）→ View** and `Ctrl/⌘+E` also continue to work. Split's synchronized scrolling switch follows the editor view switcher setting.
 
@@ -101,9 +107,21 @@ Long page and database view names in the sidebar wrap to show the full title, in
 | Save now | `Ctrl+S`。 |
 | Insert content | Enter `/` for the text, or click `+` next to the block. |
 | Move or manage blocks | Drag or click the six-point handle. |
-| Adjust list level | `Tab` / `Shift+Tab`。 |
+| Adjust block indentation | `Tab` / `Shift+Tab` |
 | Insert or edit link | **Link** after selected text, or `Ctrl/⌘+K` in the text. |
 | View the Markdown of the block | Six-dot handle menu → **View source**. |
+
+Press `Enter` in the page title to move the text after the cursor into a new first paragraph. Pressing `Enter` at the end of the title inserts an empty first paragraph. In Page and Split views you can continue typing at the start of that paragraph.
+
+Press `Backspace` at the start of the first text paragraph to append it to the title. The cursor returns to the join in the title. Pressing `Delete` at the end of the title performs the same operation. In the body, `Enter` starts another paragraph.
+
+With the cursor in a list item, `Tab` indents it under the preceding item. Bullets, numbered items and to-dos can nest under one another. For example, press `Enter` after a to-do, press `Tab`, then type `-` and a space to make the new child a bullet. Its own child can be a to-do. Indenting an existing item leaves its immediate child items at their original depth.
+
+Select a block by its six-dot handle, or drag a selection box across consecutive blocks at the same level. Press `Tab` to nest them under the preceding block or `Shift+Tab` to lift them one level. The handle menu also offers **Indent** and **Outdent** where available. You can move a child page this way and click its title to open it. A child page inserted from an empty nested list row occupies that row. In Notdown and Notion Markdown, a paragraph or heading can also have children.
+
+A text selection across consecutive items in the same list also works with `Tab`, even when it starts or ends mid-line. If the selection starts with the first item in the list, the later selected items nest under that first item.
+
+At the end of a list item, press `Delete` to join the next text row at the cursor, even when it has a different indentation. Inline formatting and child blocks are preserved. At the start of a paragraph immediately after a sublist, `Backspace` joins it to the preceding list item and places the cursor at the join. On an empty nested list item with a preceding item at the same level, the first `Backspace` removes the marker. The second takes the cursor to the end of the preceding item's text.
 
 In the recent access and matching results of the search pop-up window, emoji, line icons and uploaded images use the same fixed icon placeholder, keeping the same spacing with the title; the text area occupies the remaining width alone.
 
@@ -122,6 +140,10 @@ Notion v2 pages prioritize Markdown when editing or re-creating normal content: 
 <a id="方言选择"></a>
 
 ## Selecting a dialect
+
+New pages use the Notdown dialect by default. Existing pages keep their saved dialect. Imports use the dialect specified by the import or the source document.
+
+On desktop and in the browser, open the page’s upper-right **… → Markdown dialect** to choose a dialect, or **… → Markdown extensions** to search and change its switches. Both entries work with the editor toolbar hidden. Notdown enables **Link and image attributes** by default. Hover over an image and drag either side handle to set its width.
 
 **Dialect** The drop box is grouped in the following order, and Block Explorer uses the same order:
 
@@ -172,6 +194,8 @@ After enabling comments, `%%` or the slash menu can open the comment input panel
 <a id="页面与链接"></a>
 
 ## Pages and links
+
+Emoji icons use **Google Noto** by default, including after a reinstall that clears local preferences. If the emoji picker has a saved **System** or **OpenMoji** preference, Notdown uses that style.
 
 **Workspace settings → Sidebar** The code can be displayed or hidden separately, including Search, Vault, Databases, Attachments, People, Graph, and Conflicts and versions; it is set to be saved in the current browser and is effective immediately.**Show all shortcuts** All entries are restored. Hidden entries will not delete content or disable functionality, search for the Ctrl/ shortcut, and K will remain available, and vault management and settings will remain intact.
 
@@ -227,7 +251,11 @@ The reading table of contents on the right only includes title blocks in the doc
 
 ### Page graph
 
-In Graph, the solid arrow points from the reference page to the target page, and the dotted line points from the parent page to the child page. Page links and parent-child relationships are presented separately.
+Graph fills the main content area without a page scrollbar, Vault heading or New page button. View tabs sit at the upper left, filtering and graph controls at the upper right, and counts, the legend and interaction hints along the bottom corners. The canvas resizes with the window and sidebar; use the wheel to zoom and drag the background to pan.
+
+Graph reads complete Markdown references in short batches and reuses unchanged reference parsing when reopened or filtered. Layout settling also yields between batches instead of running hundreds of physics steps on the opening click; animated drawing is limited to about 30 frames per second. Reduced-motion layouts settle in batches before publishing the final positions. Leaving Graph cancels pending construction and layout work. All visible pages and their valid connections remain included; individual complex documents and very large graphs can still take time.
+
+In Graph, solid arrows point from parent to child; dashed arrows represent ordinary page links. A body link from a parent to its existing child shares the single hierarchy edge instead of adding a duplicate. Genuine reverse references remain separate, and body links alone never create a parent-child relationship.
 
 | Operations | method |
 | --- | --- |
@@ -237,7 +265,7 @@ In Graph, the solid arrow points from the reference page to the target page, and
 | open page | Click on the node, or Tab to focus the node after Enter . |
 | Adaptation and settings | **Fit graph** or `0` The house is in the ground.**Graph settings** The key is to adjust the force, the label and the arrow. |
 
-Reducing dynamic effects mode will directly stabilize the layout. Currently Graph contains existing pages, page links and hierarchies; there is no attachment/missing target node, color grouping, layout saving and complete Obsidian filtering capabilities.
+Reduced-motion mode settles the layout in batches without continuous animation. Currently Graph contains existing pages, page links and hierarchies; there is no attachment/missing target node, color grouping, layout saving and complete Obsidian filtering capabilities.
 
 <a id="知识库选择界面"></a>
 

@@ -1,6 +1,9 @@
 package app.notdown.mobile;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
@@ -61,6 +64,37 @@ public final class VaultFileStore implements AutoCloseable {
         Path file = resolve(virtual);
         if (Files.size(file) > 128L * 1024 * 1024) throw new StorageException("EFBIG", "File exceeds 128 MB");
         return Files.readAllBytes(file);
+    }
+    private static MessageDigest sha256() {
+        try { return MessageDigest.getInstance("SHA-256"); }
+        catch (NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
+    }
+    private static String hex(byte[] bytes) {
+        char[] digits = "0123456789abcdef".toCharArray(), result = new char[bytes.length * 2];
+        for (int i = 0; i < bytes.length; i++) {
+            result[i * 2] = digits[(bytes[i] & 255) >>> 4];
+            result[i * 2 + 1] = digits[bytes[i] & 15];
+        }
+        return new String(result);
+    }
+    static String digest(byte[] bytes) { return hex(sha256().digest(bytes)); }
+    static final class FileDigest {
+        final String hash;
+        final long size;
+        FileDigest(String hash, long size) { this.hash = hash; this.size = size; }
+    }
+    FileDigest hashFile(String virtual) throws IOException {
+        Path file = resolve(virtual);
+        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) throw new IOException("Expected a regular attachment");
+        MessageDigest digest = sha256(); byte[] buffer = new byte[64 * 1024]; long size = 0;
+        try (InputStream in = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
+            for (int n; (n = in.read(buffer)) != -1;) {
+                size += n;
+                if (size > 128L * 1024 * 1024) throw new StorageException("EFBIG", "File exceeds 128 MB");
+                digest.update(buffer, 0, n);
+            }
+        }
+        return new FileDigest(hex(digest.digest()), size);
     }
     public void mkdir(String virtual, boolean recursive) throws IOException {
         Path directory = resolve(virtual);

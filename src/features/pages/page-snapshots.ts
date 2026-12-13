@@ -10,11 +10,11 @@ export class WorkspacePageSnapshots {
     headers: { [pageSnapshotHeader]: token },
   })) {}
 
-  async load(): Promise<Page[]> {
+  async load(): Promise<{ pages: Page[]; databases?: PageSnapshot["databases"]; snapshot?: string }> {
     const generation = ++this.generation, baseline = this.baseline;
     const response = await this.read(baseline?.token ?? "initial");
     // Older local servers still return the full list.
-    if (Array.isArray(response)) return response;
+    if (Array.isArray(response)) return { pages: response };
     const pages = response.pages.map(entry => {
       if (typeof entry !== "string") return entry;
       const page = baseline?.pages.get(entry);
@@ -22,6 +22,6 @@ export class WorkspacePageSnapshots {
       return page;
     });
     if (generation === this.generation) this.baseline = { token: response.snapshot, pages: new Map(pages.map(page => [page.id, page])) };
-    return structuredClone(pages);
+    return { pages: structuredClone(pages), databases: response.databases, snapshot: response.snapshot };
   }
 }

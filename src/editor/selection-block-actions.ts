@@ -13,14 +13,16 @@ export function selectionBlock(state: EditorState) {
   return end?.pos === block.pos ? block : null;
 }
 
-export function selectionBlockAction(state: EditorState, action: SelectionBlockAction): Transaction | null {
+export function selectionBlockAction(state: EditorState, action: SelectionBlockAction, allowTextParent = true): Transaction | null {
   const block = selectionBlock(state);
   if (!block) return null;
   if (action === "duplicate") return duplicateEditorBlock(state, block.pos);
   if (action === "delete") return deleteEditorBlock(state, block.pos);
   if (action === "indent" || action === "outdent") {
     let transaction: Transaction | null = null;
-    (action === "indent" ? indentEditorBlock : outdentEditorBlock)(state, tr => { transaction = tr; });
+    const dispatch = (tr: Transaction) => { transaction = tr; };
+    if (action === "indent") indentEditorBlock(state, dispatch, undefined, allowTextParent);
+    else outdentEditorBlock(state, dispatch, undefined, allowTextParent);
     return transaction;
   }
   const $pos = state.doc.resolve(block.pos), parent = $pos.parent, index = $pos.index();

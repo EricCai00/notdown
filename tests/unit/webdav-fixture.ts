@@ -32,7 +32,9 @@ export async function createWebDavFixture() {
       if (!directories.has(path)) { res.writeHead(404); res.end(); return; }
       if (req.headers.depth === "1") {
         const children = [...directories].filter(folder => folder.startsWith(path) && !folder.slice(path.length).replace(/\/$/, "").includes("/"));
-        const xml = children.map(folder => `<d:response><d:href>${folder.replaceAll("&", "&amp;")}</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>`).join("");
+        const resources = [...children, ...[...files.keys()].filter(file => file.startsWith(path) && !file.slice(path.length).includes("/"))];
+        const xml = resources.map(file => `<d:response><d:href>${file.replaceAll("&", "&amp;")}</d:href><d:propstat><d:prop>${directories.has(file)
+          ? "<d:resourcetype><d:collection/></d:resourcetype>" : `<d:resourcetype/><d:getcontentlength>${files.get(file)!.length}</d:getcontentlength>`}</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>`).join("");
         res.writeHead(207, { "Content-Type": "application/xml" }); res.end(`<d:multistatus xmlns:d="DAV:">${xml}</d:multistatus>`); return;
       }
       res.writeHead(207, { "Content-Type": "application/xml" }); res.end('<d:multistatus xmlns:d="DAV:"><d:response><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>'); return;

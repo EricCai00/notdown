@@ -7,7 +7,8 @@ import {
   forceY,
   type SimulationNodeDatum,
 } from "d3-force";
-import { extractLinks } from "../../document/document-format";
+import { extractLinks, extractPageReferences } from "../../document/document-format";
+import { resolveReferencePage, type InternalReference } from "../../document/internal-reference";
 import type { Page } from "../../shared/types";
 
 export interface GraphNode extends SimulationNodeDatum {
@@ -22,7 +23,7 @@ export interface GraphEdge {
 }
 
 /** Simulation objects are separate from pages: moving a node never edits vault data. */
-export function buildGraph(visible: Page[], all: Page[] = visible) {
+export function buildGraph(visible: Page[], all: Page[] = visible, resolved?: ReadonlyMap<string, readonly string[]>) {
   const nodes: GraphNode[] = visible.map((p) => ({
     id: p.id,
     title: p.title,
@@ -30,6 +31,7 @@ export function buildGraph(visible: Page[], all: Page[] = visible) {
   }));
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const pagesById = new Map(all.map((p) => [p.id, p]));
+  const parents = new Map(visible.map(page => [page.id, page.parent]));
   const pagesByTitle = new Map<string, Page>();
   for (const p of all)
     if (!pagesByTitle.has(p.title)) pagesByTitle.set(p.title, p);
@@ -37,13 +39,16 @@ export function buildGraph(visible: Page[], all: Page[] = visible) {
   for (const page of visible) {
     const source = byId.get(page.id)!;
     const targets = new Set(
-      extractLinks(page.body, page.bodyFormat, page.syntax, all, page.id).map(
+      (resolved?.get(page.id) ?? extractLinks(page.body, page.bodyFormat, page.syntax, all, page.id)).map(
         (t) => (pagesById.get(t) ?? pagesByTitle.get(t))?.id,
       ),
     );
     for (const id of targets) {
       const target = id ? byId.get(id) : undefined;
       if (!target || target === source) continue;
+      // A parent-to-child body entry repeats the metadata relationship. Draw
+      // its hierarchy edge once; a genuine child-to-parent backlink remains.
+      if (parents.get(target.id) === source.id) continue;
       edges.push({
         source,
         target,
@@ -64,6 +69,34 @@ export function buildGraph(visible: Page[], all: Page[] = visible) {
   for (const node of nodes)
     node.radius = 6 + Math.min(7, Math.sqrt(degrees.get(node) ?? 0) * 1.5);
   return { nodes, edges };
+}
+
+const referenceCache = new Map<string, { body: string; syntax: string; references: InternalReference[] }>();
+/** Yield between complete pages; cancellation never publishes a partial graph. */
+export async function buildGraphAsync(visible: Page[], all: Page[], isCurrent: () => boolean) {
+  const live = new Set(all.map(page => page.id));
+  for (const id of referenceCache.keys()) if (!live.has(id)) referenceCache.delete(id);
+  const resolved = new Map<string, string[]>();
+  let started = performance.now();
+  await new Promise<void>(resolve => setTimeout(resolve, 0));
+  for (const page of visible) {
+    if (!isCurrent()) return;
+    const syntax = JSON.stringify([page.bodyFormat, page.syntax]);
+    let entry = referenceCache.get(page.id);
+    if (!entry || entry.body !== page.body || entry.syntax !== syntax) {
+      entry = { body: page.body, syntax, references: extractPageReferences(page.body, page.bodyFormat, page.syntax) };
+      referenceCache.set(page.id, entry);
+    }
+    resolved.set(page.id, entry.references.flatMap(reference => {
+      const target = resolveReferencePage(reference, all, page.id);
+      return target ? [target.id] : [];
+    }));
+    if (performance.now() - started >= 8) {
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+      started = performance.now();
+    }
+  }
+  return isCurrent() ? buildGraph(visible, all, resolved) : undefined;
 }
 
 export function createGraphSimulation(nodes: GraphNode[], edges: GraphEdge[]) {

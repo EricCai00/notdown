@@ -23,9 +23,10 @@ Notdown is a local note-taking app that combines block editing with Markdown fil
 
 - **Write your way.** Keep pages in tabs on desktop or in your browser, with English and Simplified Chinese workspace interfaces. Use Page, Source and Split views, slash commands, inline formatting, and blocks you can select and move.
 - **Connect your notes.** Nested pages, search, favorites, backlinks, an outline, a mind map and a page graph.
+- **Use a local AI assistant.** Give Codex or another [MCP client](docs/features/AGENT-ACCESS.md) read or edit access to a desktop knowledge base.
 - **Work with rich content.** Images and media, tables, callouts, equations, Mermaid diagrams, footnotes and citations, with selectable Markdown dialects. Browse and reuse local files in the [attachment library](docs/features/MEDIA-AND-EMBEDS.md).
 - **Organize structured information.** Full-page and inline databases offer eleven layouts and typed properties on desktop and Android. Wikis combine an editable Home with page views; each page remains a Markdown file.
-- **Bring existing notes.** Preview and import Markdown folders or Notion pages and databases as local copies.
+- **Bring existing notes.** Import Markdown folders, Notability handwriting, or Notion pages and databases as local copies.
 - **Keep control of your files.** Local Markdown storage, revision-checked saves, recoverable history and conflict copies, with optional local Git history on desktop.
 
 Optional [AI blocks](docs/features/AI-BLOCKS.md), [meeting notes](docs/features/MEETING-NOTES.md) and [executable notebooks](docs/features/QUARTO.md) add generation, transcription and computation after you configure the relevant services or runtimes.
@@ -68,7 +69,7 @@ The early Android app connects to cloud notebooks from your computer and switche
 
 ### Bring your notes
 
-Open **Import** in the sidebar and choose **Import Markdown folder** or **Import from Notion API**. Review the preview, then choose **Import copies**. Imports preserve their originals; Notion import is one-way and requires a Notion integration with access to the selected content.
+Open **Import** in the sidebar and choose **Import Markdown folder**, **Import Notability notes**, or **Import from Notion API**. Review your selection, then choose **Import copies**. Imports preserve their originals; Notion import is one-way and requires a Notion integration with access to the selected content.
 
 ## Your files
 

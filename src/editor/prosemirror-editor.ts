@@ -3,6 +3,7 @@ import { parseRoute } from "../features/pages/page-navigation";
 import { editorKind, isEditorKind } from "../document/node-identity";
 import { removedChildPages } from "./child-page-deletion";
 import { insertFormats } from "./insert-format";
+import { clipboardImageFiles, ClipboardImagePastes } from "./clipboard-images";
 import { inlineColors } from "../document/notion-syntax";
 import { localAssetPath } from "../features/assets/asset-model";
 import { inlineColorTransaction, selectedInlineColor, type InlineColorKind } from "./inline-colors";
@@ -10,6 +11,7 @@ import { internalReference, resolveReferencePage, type InternalReference, type R
 import { ExternalMentionView } from "../features/references/external-view";
 import { referenceOccurrences, type ReferenceOccurrenceTarget } from "../features/references/reference-occurrences";
 import { externalLibrary } from "../features/references/external-client";
+import { hasNotionImport } from "../features/references/external-entity";
 import { findReferenceLocation } from "../document/reference-locations";
 import { showLinkPicker } from "./link-picker";
 import { isListItem } from "../document/list-items";
@@ -113,6 +115,7 @@ import {
 } from "prosemirror-schema-list";
 import { createElement, GripVertical, Plus, type IconNode } from "lucide";
 import { blockTypeLabel } from "../catalog/block-catalog-data";
+import { setUIText } from "../shared/i18n";
 import { editorSchema as schema } from "../document/editor-schema";
 import {
   parseEditorMarkdown,
@@ -121,11 +124,12 @@ import {
 import {
   blockAtPos,
   moveEditorBlocks,
+  changeSelectedBlockIndent,
   indentEditorBlock,
   backspaceEditorBlock,
+  deleteEditorBlockForward,
   exitEmptyList,
   outdentEditorBlock,
-  deleteEditorBlock,
   deleteEditorBlocks,
   duplicateEditorBlock,
   type EditorBlock,
@@ -140,11 +144,12 @@ import {
 } from "./editor-slash";
 import {
   createPageNodeViews,
+  createLinkMarkViews,
   linkRangeAtSelection,
   type LinkedPage,
 } from "./editor-links";
 import { renderMarkdown } from "../document/markdown";
-import { markdownRules, itemAtSelection, mathBlockEnter } from "./editor-input-rules";
+import { markdownRules, itemAtSelection, mathBlockEnter, replaceTypingBlock } from "./editor-input-rules";
 import { codeFenceInput } from "./code-fence-input";
 import { commentInput } from "./comment-input";
 import { pageReferenceInput, type InputPage, type PageInputOptions } from "./page-reference-input";
@@ -163,7 +168,7 @@ import { notionNodeViews, refreshEmbeddedToc } from "./notion-nodeviews";
 import { refreshAlertViews } from "../blocks/alert-view";
 import { EmbedView } from "../blocks/embed-view";
 import { CodeBlockView, refreshCodeBlockViews } from "./code-block-view";
-import { ImageBlockView } from "./image-block-view";
+import { ImageBlockView, refreshImageViews } from "./image-block-view";
 import { RChunkView, rInlineView } from "./rmarkdown-view";
 import { codeHighlighting } from "./code-highlighting";
 import { inlineMarkNavigation } from "./inline-mark-navigation";
@@ -199,6 +204,8 @@ interface Options {
   onChange: (value: string, format: BodyFormat) => void;
   onSavePage?: () => Promise<boolean>;
   onInsert: () => void;
+  onDropNotes?: (files: File[]) => Promise<string>;
+  onPasteImages?: (files: File[]) => Promise<string>;
   onError: (error: unknown) => void;
   codec?: {
     parse(source: string): PMNode;
@@ -207,6 +214,7 @@ interface Options {
   };
   onDocumentChange?: (doc: PMNode, isolateHistory?: boolean) => void;
   onHistory?: (direction: "undo" | "redo") => boolean;
+  onJoinPageTitle?: (paragraphIndex: number) => boolean;
   canCommand?: (name: string) => boolean;
   onOpenPage?: (id: string, reference?: InternalReference) => void;
   onCreatePage?: (title: string, parent: string | null) => Promise<InputPage | null>;
@@ -239,11 +247,12 @@ class ListItemView implements NodeView {
       if (!this.checkbox) {
         this.checkbox = document.createElement("input");
         this.checkbox.type = "checkbox";
+        this.checkbox.className = "pm-task-checkbox";
         this.checkbox.contentEditable = "false";
         this.checkbox.setAttribute("aria-label", "Complete to-do");
         this.checkbox.addEventListener("change", () => {
           const pos = this.getPos();
-          if (pos === undefined) return;
+          if (pos === undefined || !this.view.editable) return;
           this.view.dispatch(
             this.view.state.tr.setNodeMarkup(pos, undefined, {
               ...this.node.attrs,
@@ -283,6 +292,7 @@ export class BlockEditor {
   private sourceProjection?: { source: PMNode; doc: PMNode };
   private view: EditorView;
   private bookmark?: SelectionBookmark;
+  private imagePastes = new ClipboardImagePastes();
   private abort = new AbortController();
   private handle = document.createElement("button");
   private addButton = document.createElement("button");
@@ -442,20 +452,24 @@ export class BlockEditor {
         );
         return true;
       },
-      Tab: (state, dispatch, view) => {
+      Tab: () => {
+        if (this.indentBlockSelection(false)) return true;
+        this.flushPendingInput();
+        const view = this.view;
+        const { state, dispatch } = view;
         if (moveTableCell(1)(state, dispatch, view)) return true;
-        if (
-          options.canCommand?.("nesting") === false &&
-          !itemAtSelection(state)
-        )
-          return true;
-        indentEditorBlock(state, dispatch, view);
+        indentEditorBlock(state, dispatch, view, options.canCommand?.("nesting") !== false);
         return true;
       },
       "Shift-Tab": (state, dispatch, view) => {
+        if (this.indentBlockSelection(true)) return true;
         if (moveTableCell(-1)(state, dispatch, view)) return true;
-        outdentEditorBlock(state, dispatch, view);
+        outdentEditorBlock(state, dispatch, view, options.canCommand?.("nesting") !== false);
         return true;
+      },
+      Delete: () => {
+        this.flushPendingInput();
+        return deleteEditorBlockForward(this.view.state, this.view.dispatch, this.view);
       },
       Backspace: (_state, _dispatch, view) => {
         // Native Home/arrow selection may precede selectionchange on Windows.
@@ -464,6 +478,7 @@ export class BlockEditor {
         (
           active as unknown as { domObserver: { flush(): void } }
         ).domObserver.flush();
+        if (this.joinTitleAtParagraphStart()) return true;
         return chainCommands(
           backspaceEditorBlock,
           undoInputRule,
@@ -473,6 +488,15 @@ export class BlockEditor {
     };
     this.view = new EditorView(root, {
       editable: () => !options.readOnly,
+      handleDOMEvents: {
+        beforeinput: (_view, event) => {
+          if (event.inputType !== "deleteContentBackward" || !event.cancelable || event.isComposing) return false;
+          this.flushPendingInput();
+          if (!this.joinTitleAtParagraphStart()) return false;
+          event.preventDefault();
+          return true;
+        },
+      },
       state: EditorState.create({
         schema,
         doc: projectFootnotes(options.codec
@@ -562,11 +586,13 @@ export class BlockEditor {
       }),
       attributes: {
         class: "pm-document",
+        ...(options.interactionMode === "touch" ? { "data-touch-editor": "" } : {}),
         "aria-label": "Note content",
         role: "textbox",
         "aria-multiline": "true",
         spellcheck: "false",
       },
+      markViews: createLinkMarkViews(options.currentPage),
       nodeViews: preserveSelectionDecorations({
         image: (node, view, getPos) => imageView(node, view, getPos, () => options.canCommand?.("notion_image_caption") === true || options.canCommand?.("image_caption") === true, () => options.canCommand?.("image_layout") === true),
         code_block: (node, view, getPos) => new CodeBlockView(node, view, getPos, () => options.canCommand?.("code_caption") === true),
@@ -621,15 +647,35 @@ export class BlockEditor {
       }),
       dispatchTransaction: (tr) => this.dispatch(tr),
       handlePaste: (view, event) => {
+        const upload = options.onPasteImages;
+        if (upload && event.clipboardData && view.editable && !view.state.selection.$from.parent.type.spec.code) {
+          try {
+            const images = clipboardImageFiles(event.clipboardData);
+            if (images.length) {
+              this.imagePastes.add(view.state.selection, () => upload(images),
+                (source, at) => this.insertPastedImages(source, at), options.onError);
+              return true;
+            }
+          } catch (error) { options.onError(error); return true; }
+        }
         const plain = event.clipboardData?.getData("text/plain");
         if (plain && ((linkTarget(plain.trim()) && options.canCommand?.("link_preview")) || (bookmarkUrl(plain.trim()) && options.canCommand?.("web_bookmark")))) return false;
         if (!plain || event.clipboardData?.getData("text/html")) return false;
         if (view.state.selection.$from.parent.type.spec.code) return false;
         this.bookmark = undefined;
-        this.insertValue(plain);
+        this.insertValue(plain, true);
         return true;
       },
-      handleDrop: (_view, event) => {
+      handleDrop: (view, event) => {
+        const files = Array.from(event.dataTransfer?.files ?? []);
+        const upload = options.onDropNotes;
+        if (upload && view.editable && files.length && files.every(file => /\.note$/i.test(file.name))) {
+          const point = view.posAtCoords({ left: event.clientX, top: event.clientY });
+          if (!point) return false;
+          const at = Selection.near(view.state.doc.resolve(point.pos));
+          this.imagePastes.add(at, () => upload(files), (source, target) => this.insertPastedImages(source, target), options.onError);
+          return true;
+        }
         if (this.dragFrom === null) return false;
         this.finishDrop(event);
         return true;
@@ -828,6 +874,12 @@ export class BlockEditor {
             event.stopPropagation();
             this.selectBlocks([]);
             this.view.focus();
+          } else if (this.view.editable && event.key === "Tab" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+            event.preventDefault();
+            event.stopPropagation();
+            this.closeMenu();
+            this.indentBlockSelection(event.shiftKey);
+            this.view.focus();
           } else if (this.view.editable && !event.ctrlKey && !event.metaKey && !event.altKey &&
             (event.key === "Delete" || event.key === "Backspace")) {
             event.preventDefault();
@@ -887,6 +939,7 @@ export class BlockEditor {
         }
       }
       if (tr.docChanged) this.selectedBlocks.clear();
+      for (const change of result.transactions) this.imagePastes.map(change);
       if (this.bookmark) this.bookmark = this.bookmark.map(tr.mapping);
       this.folded = new Set(
         [...this.folded].flatMap((pos) => {
@@ -920,13 +973,17 @@ export class BlockEditor {
     }
   }
 
-  getValue(): string {
+  private flushPendingInput() {
     // Before page/source switches, include DOM input whose MutationObserver
     // callback has not run yet. This is the only pinned PM internal adapter.
     if (!this.isComposing())
       (
         this.view as unknown as { domObserver: { flush(): void } }
       ).domObserver.flush();
+  }
+
+  getValue(): string {
+    this.flushPendingInput();
     if (this.options.codec)
       return this.options.codec.serialize(restoreFootnotes(this.view.state.doc));
     return this.bodyFormat === "notion-markdown"
@@ -957,7 +1014,7 @@ export class BlockEditor {
   }
   scrollToReferenceOccurrence(target: ReferenceOccurrenceTarget): boolean {
     // Resolve against the live projection so edits and footnote layout cannot leave stale positions.
-    const ref = referenceOccurrences(this.view.state.doc).find(ref => ref.key === target.key && ref.occurrence === target.occurrence);
+    const ref = referenceOccurrences(this.view.state.doc, hasNotionImport(this.options.currentPage?.())).find(ref => ref.key === target.key && ref.occurrence === target.occurrence);
     if (!ref) return false;
     const dom = this.view.domAtPos(ref.from).node;
     const element = this.view.nodeDOM(ref.from) ?? (dom instanceof HTMLElement ? dom : dom.parentElement);
@@ -980,6 +1037,7 @@ export class BlockEditor {
   }
   async flushSyncedBlocks() { await flushSyncedBlocks(this.view); }
   async flushDatabaseViews() { return flushDatabaseViews(this.view); }
+  flushImagePastes() { return this.imagePastes.flush(); }
   get databaseViewsDirty() { return databaseViewsDirty(this.view); }
   setPageTitle(title: string) {
     const node = this.view.state.doc.firstChild;
@@ -992,7 +1050,11 @@ export class BlockEditor {
     this.view.setProps({ editable: () => value && !this.options.readOnly });
     refreshAlertViews(this.view);
     // Node views can be reused without update() when only editable changes.
+    for (const checkbox of this.view.dom.querySelectorAll<HTMLInputElement>("input.pm-task-checkbox")) {
+      if (checkbox.closest(".ProseMirror") === this.view.dom) checkbox.disabled = !this.view.editable;
+    }
     refreshCodeBlockViews(this.view);
+    refreshImageViews(this.view);
   }
   /** Pair fresh file ranges with the same projection used by the live view. */
   sourceBlocks(sourceDoc: PMNode): { node: PMNode; element: HTMLElement }[] {
@@ -1026,8 +1088,10 @@ export class BlockEditor {
     this.options.codec = codec;
     this.bodyFormat = codec.format;
     refreshAlertViews(this.view);
+    refreshImageViews(this.view);
   }
   replaceDocument(doc: PMNode) {
+    this.imagePastes.reset();
     doc = projectFootnotes(doc);
     this.selectedBlocks.clear();
     this.cancelBox();
@@ -1103,6 +1167,20 @@ export class BlockEditor {
     this.restoreSelection();
     this.view.focus();
   }
+  focusParagraphStart(index: number) {
+    const { doc, tr } = this.view.state;
+    const pos = doc.resolve(0).posAtIndex(index, 0) + 1;
+    this.bookmark = undefined;
+    this.view.dispatch(tr.setSelection(TextSelection.create(doc, pos)).scrollIntoView());
+    this.view.focus();
+  }
+  private joinTitleAtParagraphStart() {
+    if (!this.options.onJoinPageTitle || !this.view.editable || this.selectedBlocks.size || this.isComposing()) return false;
+    const { selection } = this.view.state;
+    const cursor = selection instanceof TextSelection && selection.$cursor;
+    return !!cursor && cursor.depth === 1 && !cursor.parentOffset && isEditorKind(cursor.parent, "paragraph") &&
+      this.options.onJoinPageTitle(cursor.index(0));
+  }
   captureSelection() {
     this.bookmark = this.view.state.selection.getBookmark();
   }
@@ -1124,7 +1202,7 @@ export class BlockEditor {
       return true;
     };
     const encoding = this.options.canCommand?.("table_grid") ? "grid" : this.options.canCommand?.("table_mmd") ? "mmd" : null;
-    const allowed = (action: SelectionBlockAction) => action !== "indent" || this.options.canCommand?.("nesting") !== false || !!itemAtSelection(state);
+    const allowTextParent = this.options.canCommand?.("nesting") !== false;
     return {
       label: block ? blockTypeLabel(block.node, block.listNode) : "Text selection",
       preview: block?.node.textContent.slice(0, 90) || "",
@@ -1152,8 +1230,8 @@ export class BlockEditor {
         if (this.options.canCommand?.(kind) === false || !restore()) return false;
         return apply(inlineColorTransaction(this.view.state, kind, value, this.options.canCommand?.("combined_colors") === true || this.options.canCommand?.("notion_custom") === true));
       },
-      can: (action: SelectionBlockAction) => allowed(action) && !!selectionBlockAction(state, action),
-      run: (action: SelectionBlockAction) => allowed(action) && restore() && apply(selectionBlockAction(this.view.state, action)),
+      can: (action: SelectionBlockAction) => !!selectionBlockAction(state, action, allowTextParent),
+      run: (action: SelectionBlockAction) => restore() && apply(selectionBlockAction(this.view.state, action, allowTextParent)),
       canTable: (action: TableAction) => editTable(action, encoding)(state),
       table: (action: TableAction) => restore() && editTable(action, encoding)(this.view.state, tr => { apply(tr); }),
       convert: (type: BlockType) => { if (!restore()) return false; this.insertBlockType(type); return true; },
@@ -1268,16 +1346,12 @@ export class BlockEditor {
     this.view.focus();
   }
 
-  insertValue(markdown: string) {
-    if (this.view.hasFocus()) this.bookmark = undefined;
-    else this.restoreSelection();
-    const doc =
-      this.options.codec?.parse(markdown) ?? parseNotionMarkdown(markdown);
+  private insertionSlice(markdown: string, doc: PMNode, selection: Selection) {
     const mediaImage = this.options.canCommand?.("inline_image") === false &&
       doc.childCount === 1 && doc.firstChild?.type === schema.nodes["block.paragraph"] &&
       doc.firstChild.childCount === 1 && doc.firstChild.firstChild?.type === schema.nodes["inline.image"];
     if (
-      inTableCell(this.view.state) &&
+      inTableCell({ selection }) &&
       (mediaImage || !(doc.childCount === 1 && doc.firstChild?.type === schema.nodes["block.paragraph"]))
     ) {
       const nodes: PMNode[] = [];
@@ -1285,21 +1359,65 @@ export class BlockEditor {
         if (index) nodes.push(schema.nodes["character.line_break"].create());
         if (line) nodes.push(schema.text(line));
       });
-      this.view.dispatch(
-        this.view.state.tr
-          .replaceSelection(new Slice(Fragment.fromArray(nodes), 0, 0))
-          .scrollIntoView(),
-      );
-      this.bookmark = undefined;
-      this.view.focus();
-      return;
+      return { slice: new Slice(Fragment.fromArray(nodes), 0, 0), kind: "tableText" };
     }
     const inline =
       !mediaImage && doc.childCount === 1 && doc.firstChild?.type === schema.nodes["block.paragraph"];
     const slice = inline
       ? new Slice(doc.firstChild!.content, 0, 0)
       : new Slice(doc.content, 0, 0);
-    const tr = this.view.state.tr.replaceSelection(slice).scrollIntoView();
+    return { slice, kind: inline ? "inline" : "block" };
+  }
+
+  private parseInsertion(markdown: string, fromClipboard = false) {
+    // Command templates include separators for Source mode. In Page mode the
+    // block slice already supplies its boundaries. Preserve user-pasted whitespace.
+    const source = fromClipboard || !markdown.trim() ? markdown : markdown.replace(/^[\r\n]+|[\r\n]+$/g, "");
+    return this.options.codec?.parse(source) ?? parseNotionMarkdown(source);
+  }
+
+  private insertPastedImages(markdown: string, at: Selection) {
+    const { state } = this.view;
+    if (!this.view.editable) throw new Error("The paste location changed. The image is available in Attachments.");
+    const doc = this.parseInsertion(markdown);
+    const { slice, kind } = this.insertionSlice(markdown, doc, at);
+    const tr = state.tr;
+    at.replace(tr, slice);
+    if (kind === "block") {
+      const end = tr.doc.resolve(tr.mapping.map(at.to, 1));
+      const paragraph = schema.nodes["block.paragraph"];
+      if (!end.parent.inlineContent && !end.nodeAfter?.isTextblock && end.parent.canReplaceWith(end.index(), end.index(), paragraph)) {
+        tr.insert(end.pos, paragraph.create());
+        tr.setSelection(TextSelection.create(tr.doc, end.pos + 1));
+      } else {
+        const next = Selection.findFrom(end, 1, true);
+        if (next) tr.setSelection(next);
+      }
+    }
+    tr.setMeta("clipboardImagePaste", { at, end: tr.selection }).setMeta("isolateHistory", true).setMeta("uiEvent", "paste");
+    if (!at.eq(state.selection)) tr.setSelection(state.selection.map(tr.doc, tr.mapping));
+    else if (this.view.hasFocus()) tr.scrollIntoView();
+    this.view.dispatch(closeHistory(tr));
+  }
+
+  insertValue(markdown: string, fromClipboard = false) {
+    if (this.view.hasFocus()) this.bookmark = undefined;
+    else this.restoreSelection();
+    this.flushPendingInput();
+    const doc = this.parseInsertion(markdown, fromClipboard);
+    const { state } = this.view;
+    const { slice, kind } = this.insertionSlice(markdown, doc, state.selection);
+    const { $from, empty } = state.selection;
+    const replaceRow = kind === "block" && empty && isEditorKind($from.parent, "paragraph") &&
+      !$from.parent.content.size && (itemAtSelection(state) || isEditorKind($from.node(-1), "nested_block") && $from.index(-1) === 0);
+    const replacement = replaceRow && replaceTypingBlock(state, $from.pos, $from.pos, slice.content.content);
+    const tr = (replacement || state.tr.replaceSelection(slice)).scrollIntoView();
+    if (kind === "tableText") {
+      this.view.dispatch(tr);
+      this.bookmark = undefined;
+      this.view.focus();
+      return;
+    }
     if (doc.childCount === 1 && doc.firstChild && (isEditorKind(doc.firstChild, "executable_chunk") || (!doc.firstChild.textContent && !doc.firstChild.isAtom))) {
       tr.doc.descendants((node, pos) => {
         if (node === doc.firstChild) tr.setSelection(Selection.near(tr.doc.resolve(pos + 1)));
@@ -1321,7 +1439,7 @@ export class BlockEditor {
     this.view.dispatch(tr);
     this.bookmark = undefined;
     this.view.focus();
-    if (inline && doc.firstChild?.childCount === 1 && isEditorKind(doc.firstChild.firstChild, "mention") && doc.firstChild.firstChild.attrs.kind === "date" && !doc.firstChild.firstChild.attrs.nfmAttrs.start) {
+    if (kind === "inline" && doc.firstChild?.childCount === 1 && isEditorKind(doc.firstChild.firstChild, "mention") && doc.firstChild.firstChild.attrs.kind === "date" && !doc.firstChild.firstChild.attrs.nfmAttrs.start) {
       this.view.state.doc.descendants((node, pos) => {
         if (node === doc.firstChild!.firstChild) this.view.nodeDOM(pos)?.dispatchEvent(new Event("notdown-edit-date"));
       });
@@ -1419,6 +1537,18 @@ export class BlockEditor {
     this.view.focus();
   }
 
+  private indentBlockSelection(outdent: boolean) {
+    if (!this.selectedBlocks.size) return false;
+    this.flushPendingInput();
+    const change = changeSelectedBlockIndent(this.view.state, [...this.selectedBlocks], outdent,
+      { allowTextParent: this.options.canCommand?.("nesting") !== false });
+    if (change) {
+      this.view.dispatch(closeHistory(change.tr).setMeta("isolateHistory", true));
+      if (this.view.state.doc.eq(change.tr.doc)) this.selectBlocks(change.positions);
+    }
+    return true;
+  }
+
   private selectBlocks(positions: number[]) {
     if (positions.length === this.selectedBlocks.size && positions.every(pos => this.selectedBlocks.has(pos))) return;
     this.selectedBlocks = new Set(positions);
@@ -1449,11 +1579,12 @@ export class BlockEditor {
       const highlight = document.createElement("div");
       highlight.className = "pm-block-highlight";
       highlight.dataset.blockPos = String(pos);
+      const bottomGap = isListItem(block.node) && this.selectedBlocks.has(block.end) ? 2 : 0;
       Object.assign(highlight.style, {
         left: `${rect.left - origin.left + this.root.scrollLeft}px`,
         top: `${rect.top - origin.top + this.root.scrollTop}px`,
         width: `${rect.width}px`,
-        height: `${rect.height}px`,
+        height: `${rect.height - bottomGap}px`,
       });
       if (dom instanceof Element) highlight.style.borderRadius =
         Math.max(4, parseFloat(getComputedStyle(dom).borderTopLeftRadius) || 0) + "px";
@@ -1906,9 +2037,8 @@ export class BlockEditor {
         const row = blockAtPos(this.view.state.doc, pos);
         return row && block.pos >= row.pos && block.pos < row.end;
       }) ||
-      (placement === "inside" &&
-        this.options.canCommand?.("nesting") === false &&
-        !isListItem(block.node) && !isEditorKind(block.node, "definition_list_item"))
+      (placement === "inside" && this.options.canCommand?.("nesting") === false &&
+        (isEditorKind(block.node, "paragraph") || isEditorKind(block.node, "heading")))
     ) {
       this.dropTarget = null;
       this.dropLine.classList.remove("visible");
@@ -1974,16 +2104,25 @@ export class BlockEditor {
     this.closeMenu();
     const block = this.hovered;
     const syncPositions = this.selectedBlocks.has(block.pos) ? [...this.selectedBlocks] : [block.pos];
-    this.selectBlocks([block.pos]);
+    this.selectBlocks(syncPositions);
     const menu = document.createElement("div");
     menu.className = "pm-block-menu";
     menu.setAttribute("role", "menu");
     menu.setAttribute("aria-label", "Block actions");
+    menu.addEventListener("keydown", event => {
+      if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+      const buttons = Array.from(menu.querySelectorAll("button"));
+      const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+      const next = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1 :
+        (index + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length;
+      event.preventDefault();
+      buttons[next]?.focus();
+    });
     const add = (title: string, action: () => void, hint = "", opensDialog = false) => {
       const button = document.createElement("button");
       button.type = "button";
       button.setAttribute("role", "menuitem");
-      button.textContent = title;
+      setUIText(button, title);
       if (hint) {
         const kbd = document.createElement("kbd");
         kbd.textContent = hint;
@@ -2067,6 +2206,11 @@ export class BlockEditor {
           this.insertBlockType(type);
         });
     menu.append(document.createElement("hr"));
+    const indentOptions = { allowTextParent: this.options.canCommand?.("nesting") !== false };
+    if (changeSelectedBlockIndent(this.view.state, syncPositions, false, indentOptions))
+      add("Indent", () => this.indentBlockSelection(false), "Tab");
+    if (changeSelectedBlockIndent(this.view.state, syncPositions, true, indentOptions))
+      add("Outdent", () => this.indentBlockSelection(true), "Shift+Tab");
     if (isEditorKind(block.node, "heading"))
       add(
         this.folded.has(block.pos) ? "Expand heading" : "Collapse heading",
@@ -2081,7 +2225,7 @@ export class BlockEditor {
       if (tr) this.view.dispatch(closeHistory(tr));
     });
     add("Delete", () => {
-      const tr = deleteEditorBlock(this.view.state, block.pos);
+      const tr = deleteEditorBlocks(this.view.state, syncPositions);
       if (tr) this.view.dispatch(closeHistory(tr));
     });
     document.body.append(menu);
@@ -2158,6 +2302,7 @@ export class BlockEditor {
 
   destroy() {
     this.destroyed = true;
+    this.imagePastes.reset();
     this.stopTouchDrag?.();
     this.selectionResize?.disconnect();
     cancelAnimationFrame(this.selectionFrame);

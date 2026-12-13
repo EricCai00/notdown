@@ -17,6 +17,8 @@ test("vault gallery previews first blocks or the first actual image, with icons 
   const records = [];
   for (const [title, icon, body] of sources) { const res = await request.post("/api/pages", { data: { title, icon, body } }); expect(res.status()).toBe(201); records.push(await res.json()); }
   await page.goto("/#vault/gallery");
+  // Previews are generated near the viewport; focus this test's own cards.
+  await page.getByRole("textbox", { name: "Filter pages", exact: true }).fill("Gallery sample");
   const card = (index: number) => page.locator(`.gallery-card[data-open="${records[index].id}"]`);
   await expect(page.getByRole("combobox", { name: "Card preview", exact: true })).toHaveValue("first-image");
   await expect(card(0).locator(".page-card-preview>img")).toHaveAttribute("src", asset);

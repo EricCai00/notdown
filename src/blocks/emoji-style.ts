@@ -15,9 +15,9 @@ export function emojiStyle(): EmojiStyle {
   if (active === "system" || active === "noto" || active === "openmoji") return active;
   try {
     const stored = localStorage.getItem(storageKey);
-    if (stored === "noto" || stored === "openmoji") return stored;
+    if (stored === "system" || stored === "noto" || stored === "openmoji") return stored;
   } catch { /* A blocked storage API should not block emoji rendering. */ }
-  return "system";
+  return "noto";
 }
 
 export function setEmojiStyle(style: EmojiStyle): void {

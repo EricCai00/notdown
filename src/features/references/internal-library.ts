@@ -5,6 +5,7 @@ import { parseNative } from "../../markdown-engine/codec";
 import { defaultSyntax } from "../../markdown-engine/config";
 import { trashedPageIds } from "../pages/page-hierarchy";
 import { referenceOccurrences } from "./reference-occurrences";
+import { hasNotionImport } from "./external-entity";
 
 export interface InternalLibraryEntry {
   key: string;
@@ -26,7 +27,7 @@ export function internalLibrary(pages: readonly Page[]) {
   for (const page of available) {
     const doc = documents.get(page.id);
     if (!doc) continue;
-    for (const ref of referenceOccurrences(doc)) {
+    for (const ref of referenceOccurrences(doc, hasNotionImport(page))) {
       if (!ref.internal || ref.external) continue;
       const target = resolveReferencePage(ref.internal, available, page.id), targetDoc = target && documents.get(target.id);
       const resolved = !!target && (!ref.internal.fragment || !!targetDoc && !!findReferenceLocation(targetDoc, ref.internal));

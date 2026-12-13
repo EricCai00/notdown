@@ -27,7 +27,8 @@ export async function fixtureAssets() {
   let pdf = '%PDF-1.4\n'; const offsets = [0];
   objects.forEach((o, i) => { offsets.push(Buffer.byteLength(pdf)); pdf += `${i+1} 0 obj\n${o}\nendobj\n`; });
   const xref = Buffer.byteLength(pdf); pdf += `xref\n0 6\n0000000000 65535 f \n${offsets.slice(1).map(n => String(n).padStart(10,'0')+' 00000 n \n').join('')}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
-  const browser = await chromium.launch({ channel: 'chrome', headless: true });
+  // A headless hardware encoder can emit a WebM header without any frames.
+  const browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--disable-accelerated-video-encode'] });
   let video: Buffer;
   try {
     const page = await browser.newPage();
@@ -53,6 +54,7 @@ export async function fixtureAssets() {
     { key: 'image', name: 'acceptance-image.png', type: 'image/png', bytes: image },
     { key: 'audio', name: 'acceptance-tone.wav', type: 'audio/wav', bytes: audio },
     { key: 'video', name: 'acceptance-video.webm', type: 'video/webm', bytes: video },
+    { key: 'handwriting', name: 'handwriting.note', type: 'application/vnd.notability.note', bytes: await readFile(new URL('./handwriting.note', import.meta.url)) },
     { key: 'pdf', name: 'acceptance-document.pdf', type: 'application/pdf', bytes: Buffer.from(pdf) },
     { key: 'text', name: 'acceptance-included.txt', type: 'text/plain', bytes: Buffer.from('Local fixture text.\n\nThis paragraph comes from a separate attachment.\n中文附件内容。\n') },
     { key: 'bibliography', name: 'acceptance-bibliography.txt', type: 'text/plain', bytes: Buffer.from('@book{fixture, author={Example, Alice}, title={Local Citation Fixture}, year={2026}, publisher={Notdown Tests}}\n') },

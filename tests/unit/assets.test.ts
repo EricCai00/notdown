@@ -23,6 +23,33 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
   const vault = createVault(root); await vault.init(); return { root, vault };
 }
 
+test("attachment inventory skips Markdown reads and full scans retain references and cancellation", async t => {
+  const { root, vault } = await fixture(t);
+  const asset = await vault.uploadAsset("fast.txt", "text/plain", Buffer.from("Inventory").toString("base64"));
+  const note = await vault.create({ title: "Inventory owner", body: `[File](${asset.path})\n\n![Missing](assets/missing.png)` });
+  let pageReads = 0;
+  const readFile = (async (file: string, encoding?: "utf8") => {
+    if (path.dirname(file) === path.join(root, "pages")) pageReads++;
+    return encoding ? nodeVaultPlatform.fs.readFile(file, encoding) : nodeVaultPlatform.fs.readFile(file);
+  }) as typeof nodeVaultPlatform.fs.readFile;
+  const reader = createPortableVault(root, { ...nodeVaultPlatform, fs: { ...nodeVaultPlatform.fs, readFile } });
+  await reader.init(); pageReads = 0;
+  t.after(async () => { reader.closeHistory(); vault.closeHistory(); });
+  const inventory = await reader.listAssets({ references: false });
+  assert.equal(pageReads, 0);
+  assert.equal(inventory.referencesPending, true);
+  assert.deepEqual(inventory.assets.map(item => item.path), [asset.path]);
+  assert.deepEqual(inventory.assets[0].references, []);
+  const complete = await reader.listAssets();
+  assert.ok(pageReads > 0);
+  assert.equal(complete.referencesPending, undefined);
+  assert.equal(complete.assets.find(item => item.path === asset.path)!.references[0].pageId, note.id);
+  assert.ok(complete.assets.find(item => item.path === "assets/missing.png")?.missing);
+  const controller = new AbortController(); controller.abort();
+  await assert.rejects(reader.listAssets({ signal: controller.signal }), { name: "AbortError" });
+  assert.equal((await reader.get(note.id)).revision, note.revision);
+});
+
 test("uploads retain original names across reopen, preserve metadata and leave page revisions unchanged", async t => {
   const { root, vault } = await fixture(t);
   const page = await vault.create({ title: "Keep", body: "Unchanged body\r\n" });

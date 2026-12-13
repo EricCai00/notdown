@@ -9,10 +9,18 @@ import { diffHTML } from "../pages/conflict-diff";
 import "../pages/conflict-diff.css";
 import "./sync-settings.css";
 
-export type SyncHooks = { canStartSync?(): boolean; beforeSync(): Promise<boolean>; afterSync?(): Promise<void>; signedIn?(): Promise<void> };
+type SyncCounts = Pick<SyncProgress, "uploaded" | "downloaded" | "conflicts">;
+export type SyncHooks = { canStartSync?(): boolean; beforeSync(): Promise<boolean>; afterSync?(result?: SyncCounts): Promise<void>; signedIn?(): Promise<void>;
+  readStatus?(fresh?: boolean): Promise<SyncStatus>; syncActivity?(running: boolean): void };
 const post = <T>(action: string, body: unknown = {}) => api<T>(`/sync/${action}`, { method: "POST", body: JSON.stringify(body) });
 const changed = () => window.dispatchEvent(new Event("notdown-sync-changed"));
 type ProgressStatus = Pick<SyncStatus, "running" | "progress" | "error" | "retryAt">;
+
+async function runNotebookSync(hooks: SyncHooks) {
+  hooks.syncActivity?.(true);
+  try { return await post<SyncCounts>("run"); }
+  finally { hooks.syncActivity?.(false); }
+}
 
 export async function mountSyncSettings(container: HTMLElement, hooks: SyncHooks, options: {
   existingOnly?: boolean; vaultName?: string; onStatus?(status: SyncStatus): Promise<void>;
@@ -23,6 +31,7 @@ export async function mountSyncSettings(container: HTMLElement, hooks: SyncHooks
   section.innerHTML = `<h3 data-i18n="Cloud sync">Cloud sync</h3><p data-i18n="Your notes stay on this device and remain editable offline. Connect the same cloud notebook on your other devices.">Your notes stay on this device and remain editable offline. Connect the same cloud notebook on your other devices.</p>
     <p class="sync-summary" data-sync-summary role="status" data-i18n="Loading sync settings…">Loading sync settings…</p>
     <p class="sync-retry" data-sync-retry role="status" hidden></p>
+    <p data-sync-checkpoint hidden></p>
     <div class="sync-progress" data-sync-progress hidden>
       <p data-sync-stage role="status" aria-live="polite"></p><progress aria-label="Current sync step" data-i18n-aria-label="Current sync step"></progress>
       <p class="sync-progress-current" data-sync-current></p><p data-sync-counts></p><p class="sync-progress-time" data-sync-time></p>
@@ -79,7 +88,11 @@ export async function mountSyncSettings(container: HTMLElement, hooks: SyncHooks
       });
     }
     runButton.disabled = actionPending || value.running || (value.retryAt ?? 0) > Date.now();
-    const p = value.progress; progressPanel.hidden = !p;
+    const p = value.progress, checkpoint = p?.cloudCheckpoint ?? status?.cloudCheckpoint;
+    const saved = section.querySelector<HTMLElement>("[data-sync-checkpoint]")!;
+    saved.hidden = !checkpoint;
+    if (checkpoint) saved.textContent = t("Cloud records checked {checked}/{total} · Attachment records {attachmentsChecked}/{attachmentsTotal}", checkpoint);
+    progressPanel.hidden = !p;
     if (!p) return;
     const labels: Record<NonNullable<SyncProgress["phase"]>, string> = {
       preparing: "Preparing sync", reading: "Reading cloud records", applying: "Downloading and saving cloud changes",
@@ -87,11 +100,13 @@ export async function mountSyncSettings(container: HTMLElement, hooks: SyncHooks
     };
     const bytes = (amount: number) => amount < 1024 ? `${amount} B` : amount < 1024 * 1024 ? `${(amount / 1024).toFixed(1)} KiB` : `${(amount / 1024 / 1024).toFixed(1)} MiB`;
     const transferring = p.bytesTotal !== undefined && p.bytesCompleted !== undefined;
-    const total = transferring ? p.bytesTotal : p.total, completed = transferring ? p.bytesCompleted : p.completed;
+    const indexed = checkpoint && (p.phase === "reading" || p.phase === "applying" || p.phase === "preparing");
+    const total = indexed ? checkpoint.total : transferring ? p.bytesTotal : p.total;
+    const completed = indexed ? checkpoint.checked : transferring ? p.bytesCompleted : p.completed;
     const determinate = total !== undefined && total > 0 && completed !== undefined;
-    const amount = determinate ? transferring ? `${bytes(completed!)} / ${bytes(total!)}` : `${completed} / ${total} resources` : "";
-    const label = waiting ? t("Waiting to resume") : !value.running && value.error ? "Sync stopped" : labels[p.phase ?? "preparing"];
-    progressPanel.querySelector("[data-sync-stage]")!.textContent = `${label}${p.batch ? ` · Batch ${p.batch}` : ""}${amount ? ` · ${amount} (${Math.floor(completed! / total! * 100)}%)` : ""}`;
+    const amount = determinate && !indexed ? transferring ? `${bytes(completed!)} / ${bytes(total!)}` : `${completed} / ${total} resources` : "";
+    const label = t(waiting ? "Waiting to resume" : !value.running && value.error ? "Sync stopped" : labels[p.phase ?? "preparing"]);
+    progressPanel.querySelector("[data-sync-stage]")!.textContent = `${label}${p.batch && !indexed ? ` · Batch ${p.batch}` : ""}${amount ? ` · ${amount} (${Math.floor(completed! / total! * 100)}%)` : ""}`;
     const bar = progressPanel.querySelector("progress")!;
     if (p.phase === "complete" && !value.error) { bar.max = 1; bar.value = 1; }
     else if (determinate) { bar.max = total!; bar.value = completed!; }
@@ -99,8 +114,8 @@ export async function mountSyncSettings(container: HTMLElement, hooks: SyncHooks
     else bar.removeAttribute("value");
     bar.setAttribute("aria-busy", String(value.running));
     progressPanel.dataset.state = waiting ? "waiting" : value.error && !value.running ? "error" : value.running ? "running" : "complete";
-    progressPanel.querySelector("[data-sync-current]")!.textContent = p.current ?? "";
-    progressPanel.querySelector("[data-sync-counts]")!.textContent = `Downloaded ${p.downloaded} · Uploaded ${p.uploaded} · Conflicts ${p.conflicts}`;
+    progressPanel.querySelector("[data-sync-current]")!.textContent = [p.current, indexed && transferring ? `${bytes(p.bytesCompleted!)} / ${bytes(p.bytesTotal!)}` : ""].filter(Boolean).join(" · ");
+    progressPanel.querySelector("[data-sync-counts]")!.textContent = t("This run · Downloaded {downloaded} · Uploaded {uploaded} · Conflicts {conflicts}", { downloaded: p.downloaded, uploaded: p.uploaded, conflicts: p.conflicts });
     const seconds = Math.max(0, Math.floor(((value.running ? Date.now() : p.updatedAt ?? Date.now()) - (p.startedAt ?? Date.now())) / 1000));
     const stalled = value.running && Date.now() - (p.updatedAt ?? Date.now()) >= 15000;
     progressPanel.querySelector("[data-sync-time]")!.textContent = `Elapsed ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}${stalled ? " · Waiting for the current step… Keep the app open." : value.running ? " · Keep the app open." : ""}`;
@@ -117,7 +132,7 @@ export async function mountSyncSettings(container: HTMLElement, hooks: SyncHooks
     requestStartedAt = Date.now();
     renderProgress({ running: true, progress: { uploaded: 0, downloaded: 0, conflicts: 0, phase: "preparing", startedAt: requestStartedAt, updatedAt: requestStartedAt } });
     try {
-      return await post<{ uploaded: number; downloaded: number; conflicts: number }>("run");
+      return await runNotebookSync(hooks);
     } catch (error) {
       renderProgress({ ...progressStatus, running: false, error: error instanceof Error ? error.message : String(error) });
       throw error;
@@ -153,7 +168,7 @@ export async function mountSyncSettings(container: HTMLElement, hooks: SyncHooks
   };
   const fail = (error: unknown) => { feedback.textContent = error instanceof Error ? error.message : String(error); };
   async function refresh() {
-    status = await api<SyncStatus>("/sync/status"); if (!section.isConnected) return;
+    status = await (hooks.readStatus?.(true) ?? api<SyncStatus>("/sync/status")); if (!section.isConnected) return;
     if (!requestStartedAt) renderProgress(status);
     renderSummary();
     login.hidden = status.signedIn; connect.hidden = !status.signedIn || !!status.vaultId;
@@ -233,12 +248,12 @@ export async function mountSyncSettings(container: HTMLElement, hooks: SyncHooks
     }
     status = await post<SyncStatus>("connect", { vaultId: select.value || undefined, name: field(connect, "name").value });
     if (options.existingOnly) setUIText(feedback, "Downloading your cloud notebook… Keep the app open until the first sync completes.");
-    await runSync(); await hooks.afterSync?.(); setUIText(feedback, "First sync completed.");
+    const result = await runSync(); await hooks.afterSync?.(result); setUIText(feedback, "First sync completed.");
   }); };
   section.querySelector<HTMLButtonElement>("[data-sync-run]")!.onclick = () => void action(async () => {
     if (!status.enabled) throw new Error("Resume sync before syncing this notebook.");
     if (!await hooks.beforeSync()) throw new Error("Finish or save your current edit before syncing.");
-    const result = await runSync(); await hooks.afterSync?.();
+    const result = await runSync(); await hooks.afterSync?.(result);
     feedback.textContent = `Synced ${result.uploaded} uploads and ${result.downloaded} downloads.${result.conflicts ? ` ${result.conflicts} conflict(s) need review.` : ""}`;
   });
   section.querySelector<HTMLButtonElement>("[data-sync-pause]")!.onclick = () => void action(async () => { await post("pause", { paused: status.enabled }); });
@@ -316,10 +331,10 @@ export function installSyncScheduler(hooks: SyncHooks) {
     if (disposed || running || document.visibilityState !== "visible" || !navigator.onLine || hooks.canStartSync?.() === false) return;
     running = true;
     try {
-      const status = await api<SyncStatus>("/sync/status");
+      const status = await (hooks.readStatus?.() ?? api<SyncStatus>("/sync/status"));
       if (!disposed && status.enabled && !status.running && !status.needsSignIn && (status.nextSyncAt ?? 0) <= Date.now() && await hooks.beforeSync()) {
         if (disposed || document.visibilityState !== "visible" || !navigator.onLine || hooks.canStartSync?.() === false) return;
-        await post("run"); if (!disposed) await hooks.afterSync?.();
+        const result = await runNotebookSync(hooks); if (!disposed) await hooks.afterSync?.(result);
       }
     } catch { /* Status retains the failure; local saving remains independent. */ }
     finally { running = false; }

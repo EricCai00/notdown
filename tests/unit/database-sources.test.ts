@@ -16,6 +16,29 @@ async function fixture(t: test.TestContext) {
 }
 const status = (code: number) => (error: unknown) => error instanceof VaultError && error.status === code;
 
+test("batched schemas reflect external edits, omit trashed owners and sources, and keep revisions", async t => {
+  const { root, vault, target, owner } = await fixture(t);
+  const linked = await vault.databases.linkSource(target.database.id, { dataSourceId: owner.dataSources[0].id, sourceRevision: owner.dataSources[0].revision }, target.database.revision);
+  const schemas = await vault.databases.schemas();
+  assert.equal(schemas.length, 2); // Linked sources appear once.
+  assert.deepEqual(schemas.find(source => source.id === owner.dataSources[0].id), await vault.databases.getSource(owner.dataSources[0].id));
+  schemas[0].properties.length = 0;
+  assert.ok((await vault.databases.schemas())[0].properties.length);
+  const file = path.join(root, "databases", owner.database.id + ".json");
+  const document = JSON.parse(await fs.readFile(file, "utf8"));
+  document.dataSources[0].title = "External source title";
+  await fs.writeFile(file, JSON.stringify(document));
+  const fresh = (await vault.databases.schemas()).find(source => source.id === owner.dataSources[0].id)!;
+  assert.equal(fresh.title, "External source title");
+  assert.notEqual(fresh.revision, owner.dataSources[0].revision);
+  const host = await vault.get(owner.hostPage!.id);
+  await vault.update(host.id, { trashed: true }, host.revision);
+  assert.deepEqual((await vault.databases.schemas()).map(source => source.id), [target.dataSources[0].id]);
+  const current = await vault.databases.get(target.database.id);
+  await vault.databases.trashSource(target.dataSources[0].id, { baseRevision: current.dataSources[0].revision, databaseRevision: current.database.revision, trashed: true });
+  assert.deepEqual(await vault.databases.schemas(), []);
+});
+
 test("new data sources have independent schemas and records with an atomic default view", async t => {
   const { root, vault, target } = await fixture(t), before = await vault.list();
   const next = await vault.databases.createSource(target.database.id, { title: "Tasks" }, target.database.revision);

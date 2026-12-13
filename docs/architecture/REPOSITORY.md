@@ -19,6 +19,7 @@ Android and desktop share this repository and its npm dependencies. The same Vit
 | `markdown-lab.html` | [src/markdown-lab/main.ts](../../src/markdown-lab/main.ts) | Renderer and HTML output comparison |
 | `npm run dev` / `npm start` | [server/index.ts](../../server/index.ts) | Local vault and HTTP API |
 | `npm run mcp` | [server/mcp.ts](../../server/mcp.ts) | MCP bridge |
+| `npm run mcp:build` | [scripts/build-agent-plugin.mjs](../../scripts/build-agent-plugin.mjs) | Package the stdio bridge and the local plugin from `src/integrations/notdown-agent/` |
 | `npm run desktop` | [src/desktop/main.ts](../../src/desktop/main.ts) | Electron main process, vault selection and local service lifecycle |
 | `npm run mobile:dev` / `npm run android:build` | [src/mobile/main.ts](../../src/mobile/main.ts) | Mobile browser preview / Capacitor Android application |
 
@@ -44,7 +45,7 @@ The three HTML entry files remain at the repository root to preserve existing UR
 | `src/markdown-lab/` | Lab-specific interface, request contracts and scroll mapping |
 | `src/catalog/` | Content catalog, syntax entries, relationships and provenance |
 | `src/shared/` | Shared types, API client, icons and text utilities |
-| `src/integrations/` | External format integrations, currently MyBase export |
+| `src/integrations/` | MyBase export and the portable Notdown agent plugin manifest and skill |
 | `src/assets/` | Images, cursors and other static assets referenced by Vite builds |
 | `public/page-covers/` | Images and thumbnails for the built-in cover Gallery; stable URLs keep page YAML cover paths valid after rebuilding |
 | `server/` | Node vault assembly and filesystem adapters, server-side fetching and integrations, HTTP API and MCP |

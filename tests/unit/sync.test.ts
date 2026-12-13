@@ -51,10 +51,44 @@ test("progress updates before the pull batch finishes and never completes a fail
   assert.equal((await b.list()).length, 2);
 });
 
+test("an idle sync only persists the final checked time for an already confirmed vault", async t => {
+  const { a, sync } = await setup(t);
+  await a.create({ title: "Unchanged", body: "Saved" }); await sync(a); await sync(a);
+  const original = a.syncStore.writeState; let writes = 0;
+  a.syncStore.writeState = async (...args) => { writes++; await original(...args); };
+  const result = await sync(a);
+  assert.equal(result.downloaded, 0); assert.equal(result.uploaded, 0); assert.equal(writes, 1);
+});
+
+test("page status follows acknowledged resources for this notebook, including favorites and database files", async t => {
+  const { a, remote } = await setup(t);
+  const note = await a.create({ title: "Tracked page", body: "Draft" }), other = await a.create({ title: "Other page" });
+  const database = await a.databases.create({ title: "Collection" });
+  const host = database.hostPage!;
+  const connection = { url: "https://example.invalid", vaultId: "notes", enabled: true, session: { user: { id: "owner" } } };
+  const sync = () => synchronize(a.syncStore, remote, "https://example.invalid|owner|notes");
+  assert.equal((await a.sync.status(note.id)).page, undefined);
+  await a.syncStore.writeConnection(connection);
+  assert.equal((await a.sync.status(note.id)).page?.state, "pending");
+  await sync();
+  assert.deepEqual((await a.sync.status(note.id)).page, { id: note.id, revision: note.revision, state: "synced" });
+  assert.equal((await a.sync.status(host.id)).page?.state, "synced");
+  const edited = await a.update(note.id, { favorite: true }, note.revision);
+  await a.update(host.id, { favorite: true }, host.revision);
+  assert.deepEqual((await a.sync.status(note.id)).page, { id: note.id, revision: edited.revision, state: "pending" });
+  assert.equal((await a.sync.status(host.id)).page?.state, "pending");
+  assert.equal((await a.sync.status(other.id)).page?.state, "synced");
+  await sync();
+  assert.equal((await a.sync.status(note.id)).page?.state, "synced");
+  assert.equal((await a.sync.status(host.id)).page?.state, "synced");
+  await a.syncStore.writeConnection({ ...connection, vaultId: "another" });
+  assert.equal((await a.sync.status(note.id)).page?.state, "pending");
+});
+
 test("progress-only status never reads or waits for local vault files", async t => {
   const { a } = await setup(t);
   const unavailable = async (): Promise<never> => { throw new Error("Vault lock is busy"); };
-  const service = createSyncService({ ...a.syncStore, readConnection: unavailable, readState: unavailable, conflicts: unavailable }, `${a.vaultPath}/progress-only`);
+  const service = createSyncService({ ...a.syncStore, readConnection: unavailable, readState: unavailable, conflictKeys: unavailable }, `${a.vaultPath}/progress-only`);
   assert.deepEqual(await service.handle("progress", "GET"), { running: false, progress: undefined, error: undefined, retryAt: undefined });
 });
 
@@ -114,6 +148,7 @@ test("simultaneous edits reuse page conflict storage and existing resolution API
   await a.update(page.id, { body: "desktop" }, (await a.get(page.id)).revision);
   await b.update(page.id, { body: "mobile" }, (await b.get(page.id)).revision);
   await sync(a); const result = await sync(b); assert.equal(result.conflicts, 1);
+  assert.equal((await b.syncStore.pageStatus(page.id, await b.syncStore.readState(), new Set(await b.syncStore.conflictKeys())))?.state, "conflict");
   const [conflict] = await b.listConflicts(); assert.ok(conflict.syncId);
   assert.equal(conflict.current.body, "mobile"); assert.equal(conflict.proposed.body, "desktop");
   const raw = await b.syncStore.getConflict(conflict.syncId!); assert.equal(raw!.base!.value!.source, "base");
@@ -130,6 +165,7 @@ test("offline edits and lost upload responses survive a fresh vault instance", a
   await assert.rejects(sync(a), /offline/); assert.equal((await a.get(page.id)).body, "offline note");
   remote.offline = false; remote.loseResponse = true; await assert.rejects(sync(a), /after commit/);
   assert.ok((await a.syncStore.readState())!.pending);
+  assert.equal((await a.syncStore.pageStatus(page.id, await a.syncStore.readState(), new Set()))?.state, "pending");
   const reopened = createVault(a.vaultPath);
   await synchronize(reopened.syncStore, remote, "test-account/notebook");
   assert.equal(remote.sequence, 1); assert.equal((await reopened.syncStore.readState())!.pending, undefined);
@@ -194,6 +230,24 @@ test("database definitions, views and record pages retain their identities acros
   const page = await b.get(record.id);
   await b.update(record.id, { body: "Record edited on Android" }, page.revision, (await b.databases.getSource(source.id)).revision);
   await sync(b); await sync(a); assert.equal((await a.get(record.id)).body, "Record edited on Android");
+});
+
+test("desktop sync hashes empty and multi-chunk attachments and detects same-size external edits", async t => {
+  const { a } = await setup(t);
+  await a.init();
+  const bytes = Buffer.alloc(700_000, 3), name = "many-chunks.note";
+  const file = path.join(a.assetsPath, name);
+  await fs.writeFile(file, bytes);
+  await fs.writeFile(path.join(a.assetsPath, "empty.txt"), "");
+  const info = await fs.stat(file);
+  const inventory = async () => new Map((await a.syncStore.list()).map(item => [item.key, item.value]));
+  const first = await inventory();
+  assert.deepEqual(first.get("asset:assets/empty.txt"), { hash: hashBytes(""), size: 0 });
+  assert.deepEqual(first.get("asset:assets/" + name), { hash: hashBytes(bytes), size: bytes.length });
+  bytes[bytes.length - 1]++;
+  await fs.writeFile(file, bytes);
+  await fs.utimes(file, info.atime, info.mtime);
+  assert.deepEqual((await inventory()).get("asset:assets/" + name), { hash: hashBytes(bytes), size: bytes.length });
 });
 
 test("two devices adding attachments do not conflict through shared metadata", async t => {

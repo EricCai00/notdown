@@ -17,6 +17,28 @@ const server = http.createServer(async (req, res) => {
         username: davCredentials.email, password: davCredentials.password, enabled: false }, async () => {});
       await client.createVault(randomUUID(), new URL(req.url!, "http://localhost").searchParams.get("name") || "Computer notebook");
       let delayedChunk: string | undefined;
+      if (new URL(req.url!, "http://localhost").searchParams.has("subitems")) {
+        const id = randomUUID(), source = randomUUID(), table = randomUUID(), timeline = randomUUID(), parent = randomUUID(), child = randomUUID();
+        const entries = [
+          { id, title: "Desktop subitems", databaseId: id, parent: null, body: "" },
+          { id: parent, title: "Parent task", dataSourceId: source, parent: id, body: "Parent body\n", properties: { date: { start: "2026-11-14" } } },
+          { id: child, title: "Undated child", dataSourceId: source, parent: id, body: "Child body\n", properties: { parentItem: [{ pageId: parent }] } },
+        ];
+        const resources = [
+          ["databases", id, { id, title: "Desktop subitems", pageId: id, dataSourceIds: [source], viewIds: [table, timeline] }],
+          ["dataSources", source, { id: source, title: "Desktop subitems", ownerDatabaseId: id, properties: [
+            { id: "title", key: "title", name: "Name", type: "title" }, { id: "date", key: "date", name: "Date", type: "date" },
+            { id: "parentItem", key: "parentItem", name: "Parent item", type: "relation", localRelation: true, subitemRole: "parent" },
+            { id: "children", key: "children", name: "Sub-item", type: "relation", readOnly: true, subitemRole: "children", inversePropertyId: "parentItem" },
+          ], subitems: { enabled: true, parentPropertyId: "parentItem", childrenPropertyId: "children" } }],
+          ["views", table, { id: table, databaseId: id, dataSourceId: source, name: "Table", type: "table", propertyIds: ["title", "date"] }],
+          ["views", timeline, { id: timeline, databaseId: id, dataSourceId: source, name: "Timeline", type: "timeline", propertyIds: ["title", "date"], layout: { datePropertyId: "date" } }],
+        ] as const;
+        await client.remote.push({ id: randomUUID(), mutations: [
+          ...entries.map(({ body, ...metadata }) => ({ expectedVersion: 0, item: { key: `page:${metadata.id}`, kind: "page" as const, value: { file: `${metadata.id}.md`, source: body, metadata } } })),
+          ...resources.map(([collection, resourceId, data]) => ({ expectedVersion: 0, item: { key: `metadata:${collection}/${resourceId}`, kind: "metadata" as const, value: { data } } })),
+        ] });
+      }
       if (new URL(req.url!, "http://localhost").searchParams.has("databases")) {
         const parent = randomUUID(), inline = randomUUID(), full = randomUUID(), source = randomUUID(), fullSource = randomUUID(), view = randomUUID(), fullView = randomUUID(), row = randomUUID(), note = randomUUID();
         const body = `Before imported databases\n\n<database future="preserve" url="#page/${inline}" inline="true">Imported inline</database>\n\n<database url="#page/${full}" inline="false">Imported full</database>\n\nAfter imported databases\n`;
@@ -64,6 +86,14 @@ const server = http.createServer(async (req, res) => {
           item: { key: `page:${metadata.id}`, kind: "page" as const, value: { file: `${metadata.id}.md`, source: `${metadata.title} content\n`, metadata } },
         })) });
       }
+      if (new URL(req.url!, "http://localhost").searchParams.has("largeTree")) {
+        const mutations = Array.from({ length: 96 }, (_, i) => {
+          const id = randomUUID(), title = `Note ${String(i).padStart(3, "0")}`;
+          return { expectedVersion: 0, item: { key: `page:${id}`, kind: "page" as const,
+            value: { file: `${id}.md`, source: title, metadata: { id, title, parent: null, sidebarOrder: String(i).padStart(3, "0") } } } };
+        });
+        await client.remote.push({ id: randomUUID(), mutations });
+      }
       if (new URL(req.url!, "http://localhost").searchParams.has("progress")) {
         const bytes = Buffer.alloc(2 * 1024 * 1024 + 37); for (let i = 0; i < bytes.length; i++) bytes[i] = i % 251;
         const hash = hashBytes(bytes); await client.remote.upload(hash, bytes);
@@ -82,7 +112,11 @@ const server = http.createServer(async (req, res) => {
     if (!file.startsWith(root + path.sep)) { res.writeHead(403); res.end(); return; }
     const data = await fs.readFile(file);
     res.writeHead(200, { "Content-Type": types[path.extname(file)] ?? "application/octet-stream", "Cache-Control": "no-store" }); res.end(data);
-  } catch { res.writeHead(404); res.end(); }
+  } catch (error) {
+    if (req.url?.startsWith("/__mobile-test/")) {
+      res.writeHead(500, { "Content-Type": "application/json" }); res.end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }));
+    } else { res.writeHead(404); res.end(); }
+  }
 });
 server.listen(Number(process.env.NOTDOWN_MOBILE_E2E_PORT || 4347), "127.0.0.1");
 process.on("SIGTERM", () => server.close(() => { void dav.close().then(() => process.exit()); }));

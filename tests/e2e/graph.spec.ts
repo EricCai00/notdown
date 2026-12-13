@@ -4,6 +4,99 @@ test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem("notdown-sidebar-hidden", "[]"));
 });
 
+test("graph fills the workspace without page scrolling and restores other views", async ({ page, request }) => {
+  const note = await (await request.post("/api/pages", { data: {
+    title: `Graph layout ${Date.now()}`,
+    body: Array.from({ length: 80 }, (_, i) => `Paragraph ${i + 1}`).join("\n\n"),
+  } })).json();
+  await page.goto(`/#page/${note.id}`);
+  await expect(page.locator(".pm-document")).toBeVisible();
+  await page.locator("#main").evaluate(el => { el.scrollTop = el.scrollHeight; });
+  await page.locator('[data-action="graph"]').click();
+  const main = page.locator("#main");
+  const canvas = page.locator(".graph-canvas");
+  const checkLayout = async () => {
+    await expect(canvas).toBeVisible();
+    const workspace = (await main.boundingBox())!;
+    const bounds = (await canvas.boundingBox())!;
+    for (const property of ["x", "y", "width", "height"] as const)
+      expect(bounds[property]).toBeCloseTo(workspace[property], 0);
+    expect(await main.evaluate(el => ({
+      x: el.scrollWidth - el.clientWidth,
+      y: el.scrollHeight - el.clientHeight,
+      top: el.scrollTop,
+      overflow: getComputedStyle(el).overflow,
+    }))).toEqual({ x: 0, y: 0, top: 0, overflow: "hidden" });
+    await expect(page.locator(".library-intro")).toHaveCount(0);
+    await expect(main.locator('[data-action="new"]')).toHaveCount(0);
+    const tabs = (await page.locator(".library-toolbar .tabs").boundingBox())!;
+    expect(tabs.x - workspace.x).toBeLessThanOrEqual(16);
+    expect(tabs.y - workspace.y).toBeLessThanOrEqual(8);
+    for (const selector of [".library-search", ".graph-toolbar", ".graph-footer"]) {
+      const box = (await page.locator(selector).boundingBox())!;
+      expect(box.x).toBeGreaterThanOrEqual(workspace.x);
+      expect(box.x + box.width).toBeLessThanOrEqual(workspace.x + workspace.width + 1);
+      expect(box.y).toBeGreaterThanOrEqual(workspace.y);
+      expect(box.y + box.height).toBeLessThanOrEqual(workspace.y + workspace.height + 1);
+    }
+  };
+  for (const viewport of [{ width: 1920, height: 1080 }, { width: 1440, height: 1000 }, { width: 750, height: 800 }, { width: 700, height: 800 }, { width: 390, height: 700 }, { width: 900, height: 480 }]) {
+    await page.setViewportSize(viewport);
+    await checkLayout();
+    await page.getByText("Graph settings", { exact: true }).click();
+    const panel = (await page.locator(".graph-settings > div").boundingBox())!;
+    expect(panel.x).toBeGreaterThanOrEqual(0);
+    expect(panel.x + panel.width).toBeLessThanOrEqual(viewport.width);
+    expect(panel.y + panel.height).toBeLessThan(viewport.height);
+    await page.getByLabel("Show labels").uncheck();
+    await expect(page.locator(".graph-view")).toHaveClass(/hide-labels/);
+    await page.getByLabel("Show labels").check();
+    await page.getByText("Graph settings", { exact: true }).click();
+  }
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.locator('[data-action="sidebar"]').click();
+  await checkLayout();
+  const camera = page.locator(".graph-camera");
+  const transform = await camera.getAttribute("transform");
+  const box = (await canvas.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.wheel(0, -100);
+  await expect(camera).not.toHaveAttribute("transform", transform!);
+  await checkLayout();
+  await page.screenshot({ path: "test-results/graph-full-workspace.png" });
+  await page.locator('[data-library-view="gallery"]').click();
+  await expect(main.getByRole("heading", { name: "Vault", exact: true })).toBeVisible();
+  await expect(main.locator('[data-action="new"]')).toBeVisible();
+  await expect(main).toHaveCSS("overflow", "auto");
+  await main.locator(`[data-open="${note.id}"]`).click();
+  await expect(page.locator(".pm-document")).toBeVisible();
+  expect(await main.evaluate(el => el.scrollHeight - el.clientHeight)).toBeGreaterThan(0);
+});
+
+test("parent-child arrows are solid, ordinary links dashed, and child entries do not add duplicate lines", async ({ page, request }) => {
+  const prefix = `Graph edge types ${Date.now()}`;
+  const create = async (title: string, parent?: string) => {
+    const response = await request.post("/api/pages", { data: { title, parent, bodyFormat: "notion-markdown", syntax: { version: 1, variant: "notdown", extensions: {} } } });
+    expect(response.ok()).toBeTruthy();
+    return response.json();
+  };
+  const parent = await create(prefix + " Parent");
+  const child = await create(prefix + " Child", parent.id);
+  const target = await create(prefix + " Reference");
+  expect((await request.put(`/api/pages/${parent.id}`, { data: { baseRevision: parent.revision, body: `<page role="child" url="#page/${child.id}">Child</page>\n\n[Reference](#page/${target.id})` } })).ok()).toBeTruthy();
+  await page.goto("/#vault/graph");
+  await page.getByRole("textbox", { name: "Filter pages" }).fill(prefix);
+  const graph = page.locator(".graph-view");
+  await expect(graph.locator(".graph-node")).toHaveCount(3);
+  await expect(graph.locator(".graph-edge")).toHaveCount(2);
+  await expect(graph.locator(".parent-edge")).toHaveAttribute("data-target", child.id);
+  await expect(graph.locator(".link-edge")).toHaveAttribute("data-target", target.id);
+  expect(await graph.locator(".parent-edge").evaluate(element => getComputedStyle(element).strokeDasharray)).toBe("none");
+  expect(await graph.locator(".link-edge").evaluate(element => getComputedStyle(element).strokeDasharray)).not.toBe("none");
+  await expect(graph.locator(".graph-legend")).toHaveText("Parent → child Page links → target");
+  await page.screenshot({ path: "test-results/graph-edge-types.png" });
+});
+
 test("graph animates, drags without navigation, highlights neighbors, pans and zooms", async ({
   page,
   request,

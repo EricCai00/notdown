@@ -18,7 +18,7 @@ export function mobileVaultApi(current: () => MobileVault): ApiTransport {
       if (resource === "sync" && id) {
         if (method === "POST" && id === "connect" && !input.vaultId)
           throw new ApiError(400, { error: "Choose an existing cloud notebook created on your computer." });
-        return await vault.sync.handle(id, method, input);
+        return await vault.sync.handle(id, method, method === "GET" ? { pageId: url.searchParams.get("pageId") ?? undefined } : input);
       }
       if (resource === "conflicts") {
         if (method === "GET" && !id) return await vault.listConflicts();
@@ -54,7 +54,7 @@ export function mobileVaultApi(current: () => MobileVault): ApiTransport {
       }
       if (resource === "assets" && method === "POST") return await vault.uploadAsset(input.name, input.contentType, input.data);
       if (resource === "assets" && method === "GET" && id === "info") return await vault.assetInfo(url.searchParams.get("path"));
-      if (resource === "assets" && method === "GET") return await vault.listAssets();
+      if (resource === "assets" && method === "GET") return await vault.listAssets({ references: url.searchParams.get("references") !== "false", signal: options.signal ?? undefined });
       if (resource === "people") {
         if (method === "GET") return await (id ? vault.people.get(id) : vault.people.list(url.searchParams.get("includeDeleted") === "true"));
         if (method === "POST" && !id) return await vault.people.create(input);

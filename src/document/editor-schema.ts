@@ -129,6 +129,7 @@ export const editorSchema = new Schema({
         sourceGaps: { default: [] },
         sourceEditableBlanks: { default: false },
         sourceHidden: { default: [] },
+        sourcePrefix: { default: "" },
         sourceSuffix: { default: "" },
         sourceNewline: { default: "\n" },
         sourceFormat: { default: "markdown" },

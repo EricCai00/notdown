@@ -326,6 +326,60 @@ test('v2 source scanning protects fenced and inline code, unknown containers and
   assert.equal(notionSourceTags(source).filter(tag => tag.tag === 'unknown').length, 1);
 });
 
+test("Notdown v2 reopens mixed list items, nested tasks and page links after a checkbox edit", () => {
+  const config = { version: 1 as const, variant: "notdown" as const, notionVersion: "v2" as const, extensions: {} };
+  for (const tag of ["ol", "ul"]) {
+    const source = [
+      "<" + tag + ' future="keep">', "<li>First</li>", "- [ ] Quick",
+      '<todo checked="true" color="blue">Parent', "", "- [x] Child", "",
+      '<page-link url="#page/123">Linked</page-link></todo>', "<li>Last</li>", "</" + tag + ">",
+    ].join("\r\n");
+    const doc = parseNative(source, config);
+    doc.check();
+    const list = doc.firstChild!, task = list.child(2);
+    assert.equal(list.childCount, 4);
+    assert.equal(list.child(1).attrs.checked, false);
+    assert.equal(task.attrs.checked, true);
+    assert.equal(task.child(1).firstChild!.attrs.checked, true);
+    assert.equal(editorKind(task.child(2)), "child_page");
+    assert.equal(serializeNative(doc, config), source);
+    const pos = 1 + list.child(0).nodeSize + list.child(1).nodeSize;
+    const edited = EditorState.create({ doc }).tr.setNodeAttribute(pos, "checked", false).doc;
+    const saved = serializeNative(edited, config), reopened = parseNative(saved, config);
+    reopened.check();
+    const items = reopened.firstChild!;
+    assert.equal(items.type, list.type);
+    assert.equal(items.attrs.nfmAttrs.future, "keep");
+    assert.equal(items.child(2).attrs.checked, false);
+    assert.equal(items.child(2).attrs.color, "blue");
+    assert.equal(items.child(2).child(1).firstChild!.attrs.checked, true);
+    assert.equal(items.child(2).child(2).attrs.target, task.child(2).attrs.target);
+    assert.equal(editorKind(items.child(3)), tag === "ol" ? "numbered_list_item" : "bullet_list_item");
+    for (const invalid of [source.replace("</todo>", ""), source.replace("<li>Last</li>", "<future/>"), source.replace("Quick", "Quick<li>Ambiguous</li>")]) {
+      const unknown = parseNative(invalid, config);
+      assert.equal(editorKind(unknown.firstChild!), "opaque_block");
+      assert.equal(serializeNative(unknown, config), invalid);
+    }
+    const strict = { ...config, variant: "notion-markdown" as const };
+    assert.equal(editorKind(parseNative(source, strict).firstChild!), "opaque_block");
+  }
+});
+
+test("strict v2 writes complex tasks between numbered runs and resumes numbering", () => {
+  const config = { version: 1 as const, variant: "notion-markdown" as const, notionVersion: "v2" as const, extensions: {} };
+  const doc = parseNative('<ol start="4" type="i"><li>First</li><li>Parent\n\n- Child</li><li>Last</li></ol>', config);
+  const item = doc.firstChild!.child(1), pos = 1 + doc.firstChild!.firstChild!.nodeSize;
+  const edited = EditorState.create({ doc }).tr.setNodeMarkup(pos, schema.nodes["block.task_list_item"], { ...item.attrs, checked: true }).doc;
+  const saved = serializeNative(edited, config), reopened = parseNative(saved, config);
+  reopened.check();
+  assert.deepEqual(reopened.content.content.map(editorKind), ["ordered_list", "bullet_list", "ordered_list"]);
+  assert.equal(reopened.firstChild!.attrs.order, 4);
+  assert.equal(reopened.child(1).firstChild!.attrs.checked, true);
+  assert.equal(reopened.child(1).textContent, "ParentChild");
+  assert.equal(reopened.child(2).attrs.order, 6);
+  assert.equal(reopened.child(2).attrs.markerStyle, "roman");
+});
+
 for (const variant of ['notdown','notion-markdown'] as const) test(`${variant}: v2 ordered tag starts survive real edits without losing list attributes or children`, () => {
   const config = { version: 1 as const, variant, notionVersion: 'v2' as const, extensions: {} };
   const source = '2. White\r\n\r\n<ol start="4" future="keep">\r\n<li color="red">Red\r\n\r\n- Child</li>\r\n<li>Rose</li>\r\n</ol>\r\n\r\nTail';

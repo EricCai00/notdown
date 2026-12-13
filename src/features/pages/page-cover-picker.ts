@@ -15,8 +15,9 @@ export function isPageCoverPath(value: string): boolean {
 
 interface CoverPickerOptions {
   cover: string;
+  presentation?: "sheet";
   onSelect: (value: string) => void;
-  onUpload: (file: File) => Promise<void>;
+  onUpload: (file: File, signal: AbortSignal) => Promise<void>;
   onRemove: () => void;
   onError: (error: unknown) => void;
 }
@@ -24,10 +25,12 @@ interface CoverPickerOptions {
 type CoverTab = "gallery" | "upload" | "link" | "unsplash";
 
 export function openPageCoverPicker(anchor: HTMLElement, options: CoverPickerOptions): () => void {
+  const sheet = options.presentation === "sheet" ? document.createElement("dialog") : undefined;
   const picker = document.createElement("div");
   picker.className = "page-cover-picker";
-  picker.setAttribute("role", "dialog");
-  setUIAttribute(picker, "aria-label", "Choose page cover");
+  if (sheet) sheet.className = "page-cover-sheet";
+  else picker.setAttribute("role", "dialog");
+  setUIAttribute(sheet ?? picker, "aria-label", "Choose page cover");
   picker.innerHTML = `<div class="page-cover-picker-tabs" role="tablist" aria-label="Cover source" data-i18n-aria-label="Cover source">
     <button type="button" role="tab" data-cover-tab="gallery" data-i18n="Gallery">Gallery</button>
     <button type="button" role="tab" data-cover-tab="upload" data-i18n="Upload">Upload</button>
@@ -35,10 +38,17 @@ export function openPageCoverPicker(anchor: HTMLElement, options: CoverPickerOpt
     <button type="button" role="tab" data-cover-tab="unsplash"><i data-lucide="image"></i>Unsplash</button>
     <button type="button" class="page-cover-remove" data-cover-remove ${options.cover ? "" : "disabled"} data-i18n="Remove">Remove</button>
   </div><div class="page-cover-picker-body" role="tabpanel"></div>`;
-  document.body.append(picker);
+  if (sheet) {
+    const header = document.createElement("header");
+    header.className = "mobile-dialog-heading";
+    header.innerHTML = '<h2 data-i18n="Choose page cover">Choose page cover</h2><button type="button" aria-label="Close dialog" data-i18n-aria-label="Close dialog"><i data-lucide="x" aria-hidden="true"></i></button>';
+    header.querySelector("button")!.onclick = () => sheet.close();
+    sheet.append(header, picker);
+  }
+  document.body.append(sheet ?? picker);
   const body = picker.querySelector<HTMLElement>(".page-cover-picker-body")!;
   let activeTab: CoverTab = "gallery";
-  let closed = false;
+  const lifetime = new AbortController();
 
   function position() {
     const coverRegion = anchor.closest(".page-cover-region");
@@ -53,8 +63,13 @@ export function openPageCoverPicker(anchor: HTMLElement, options: CoverPickerOpt
   }
 
   function close() {
-    if (closed) return;
-    closed = true;
+    if (lifetime.signal.aborted) return;
+    lifetime.abort();
+    if (sheet) {
+      if (sheet.open) sheet.close();
+      sheet.remove();
+      return;
+    }
     document.removeEventListener("pointerdown", outside, true);
     document.removeEventListener("keydown", keydown, true);
     window.removeEventListener("resize", position);
@@ -151,18 +166,24 @@ export function openPageCoverPicker(anchor: HTMLElement, options: CoverPickerOpt
       return;
     }
     input.disabled = true;
-    void options.onUpload(file).then(close).catch(cause => {
+    void options.onUpload(file, lifetime.signal).then(close).catch(cause => {
+      if (lifetime.signal.aborted) return;
       input.disabled = false;
       setUIText(error, "Upload failed. Please try again.");
       options.onError(cause);
     });
   });
-  document.addEventListener("pointerdown", outside, true);
-  document.addEventListener("keydown", keydown, true);
-  window.addEventListener("resize", position);
-  document.querySelector("#main")?.addEventListener("scroll", position);
   render("gallery");
-  position();
-  picker.querySelector<HTMLButtonElement>('[data-cover-tab="gallery"]')?.focus();
+  if (sheet) {
+    sheet.addEventListener("close", close, { once: true });
+    sheet.showModal();
+  } else {
+    document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("keydown", keydown, true);
+    window.addEventListener("resize", position);
+    document.querySelector("#main")?.addEventListener("scroll", position);
+    position();
+    picker.querySelector<HTMLButtonElement>('[data-cover-tab="gallery"]')?.focus();
+  }
   return close;
 }

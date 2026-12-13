@@ -2,7 +2,13 @@
 <resources>
     <string name="sync_channel">Active sync</string>
     <string name="sync_running">Notdown is syncing</string>
-    <string name="sync_continue">This sync continues with the screen off.</string>
+    <string name="sync_idle">Device idle · Sync may pause</string>
+    <string name="sync_preparing">Checking cloud changes</string>
+    <string name="sync_indexed">Cloud records %1$d/%2$d · Attachment records %3$d/%4$d</string>
+    <string name="sync_uploading">Publishing changes %1$d/%2$d</string>
+    <string name="sync_downloaded">Downloaded this run: %1$d</string>
+    <string name="sync_scanning">Checking local changes</string>
+    <string name="sync_finishing">Finishing sync</string>
     <string name="app_name">Notdown</string>
     <string name="title_activity_main">Notdown</string>
     <string name="package_name">app.notdown.mobile</string>

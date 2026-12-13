@@ -14,6 +14,7 @@ import {
 import { api } from "../../shared/types";
 import { httpsUrl, linkTarget, type LinkPreviewData } from "./link-preview";
 import { openBlockProperties } from "../../editor/block-properties";
+import { collapseTouchToolbar } from "../../editor/touch-block-toolbar";
 
 const el = <K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -296,6 +297,7 @@ export class LinkPreviewView implements NodeView {
           if (pos !== undefined) openBlockProperties(this.view, pos);
         }),
       );
+    collapseTouchToolbar(this.view, toolbar, "Link preview actions");
     this.dom.append(toolbar);
     const status = el(
       "output",

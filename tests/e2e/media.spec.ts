@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { openBlockProperties } from "./block-properties-helper";
+import { pdf } from "./pdf-fixture";
 
 test("audio and YouTube players omit automatic labels and preserve explicit captions after reload", async ({ page, request }) => {
   test.setTimeout(45_000);
@@ -69,23 +70,6 @@ function wav() {
   return data;
 }
 
-function pdf() {
-  const stream = "BT /F1 24 Tf 50 150 Td (PDF preview) Tj ET";
-  const objects = [
-    "<< /Type /Catalog /Pages 2 0 R >>",
-    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 320 220] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
-    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-    `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`,
-  ];
-  let source = "%PDF-1.4\n";
-  const offsets = [0];
-  objects.forEach((object, index) => { offsets.push(source.length); source += `${index + 1} 0 obj\n${object}\nendobj\n`; });
-  const xref = source.length;
-  source += `xref\n0 6\n0000000000 65535 f \n${offsets.slice(1).map(n => `${String(n).padStart(10, "0")} 00000 n \n`).join("")}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
-  return Buffer.from(source);
-}
-
 async function videoFixture(page: Page) {
   const bytes = Buffer.from(await page.evaluate(async () => {
     const canvas = document.createElement("canvas"); canvas.width = 320; canvas.height = 180;
@@ -121,6 +105,37 @@ async function upload(page: Page, kind: string, name: string, mimeType: string, 
   expect(await input.element().getAttribute("accept")).toEqual(kind === "file" ? "" : expect.stringContaining(kind === "pdf" ? "application/pdf" : kind + "/"));
   await input.setFiles({ name, mimeType, buffer });
 }
+
+test("PDF preview resizes from either corner and keeps its Markdown", async ({ page, request }) => {
+  const asset = await (await request.post("/api/assets", { data: { name: "Preview.pdf", contentType: "application/pdf", data: pdf().toString("base64") } })).json();
+  const body = `<pdf src="${asset.path}">Preview</pdf>`;
+  const note = await (await request.post("/api/pages", { data: { title: "Resizable PDF", body, syntax: { version: 1, variant: "notion-markdown", extensions: {} } } })).json();
+  await page.goto(`/#page/${note.id}`);
+  const viewer = page.locator(".pm-pdf-preview object");
+  await expect(viewer).toBeVisible();
+  const initial = (await viewer.boundingBox())!;
+
+  for (const [side, dx] of [["right", -60], ["left", 60]] as const) {
+    const handle = page.locator(`.pm-pdf-resize[data-side="${side}"]`);
+    await handle.scrollIntoViewIfNeeded();
+    const bounds = (await handle.boundingBox())!;
+    await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height - 5);
+    await page.mouse.down();
+    await page.mouse.move(bounds.x + bounds.width / 2 + dx, bounds.y + bounds.height - 65, { steps: 4 });
+    const dragged = (await viewer.boundingBox())!;
+    expect(dragged.width).toBeCloseTo(initial.width - 120, 0);
+    expect(dragged.height).toBeCloseTo(initial.height - 60, 0);
+    if (side === "right") await page.keyboard.press("Escape");
+    await page.mouse.up();
+  }
+
+  const resized = (await viewer.boundingBox())!;
+  expect(resized.width).toBeCloseTo(initial.width - 120, 0);
+  expect(resized.height).toBeCloseTo(initial.height - 60, 0);
+  await page.getByRole("button", { name: "Resize PDF from bottom right" }).press("Shift+ArrowDown");
+  expect((await viewer.boundingBox())!.height).toBeCloseTo(initial.height - 20, 0);
+  expect((await (await request.get(`/api/pages/${note.id}`)).json()).revision).toBe(note.revision);
+});
 
 test("File stays a card for audio and PDF; typed media uploads persist and audio plays", async ({ page, request }) => {
   test.setTimeout(60_000);

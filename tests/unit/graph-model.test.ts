@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   buildGraph,
+  buildGraphAsync,
   createGraphSimulation,
 } from "../../src/features/pages/graph-model";
 import type { Page } from "../../src/shared/types";
@@ -26,6 +27,19 @@ function page(
     revision: "1",
   };
 }
+
+test("incremental graphs retain reference semantics across renames, body edits and cancellation", async () => {
+  const pages = [page("async-a", "Source", "[[Target]]"), page("async-b", "Target")];
+  const edges = (graph: ReturnType<typeof buildGraph> | undefined) => graph?.edges.map(edge => [edge.source.id, edge.target.id, edge.kind]);
+  assert.deepEqual(edges(await buildGraphAsync(pages, pages, () => true)), edges(buildGraph(pages)));
+  pages[1].title = "Renamed";
+  assert.deepEqual(edges(await buildGraphAsync(pages, pages, () => true)), []);
+  pages[0].body = "[[Renamed]]";
+  assert.deepEqual(edges(await buildGraphAsync(pages, pages, () => true)), [["async-a", "async-b", "link"]]);
+  let active = true;
+  setTimeout(() => { active = false; }, 0);
+  assert.equal(await buildGraphAsync(pages, pages, () => active), undefined);
+});
 
 test("graph resolves IDs and titles, deduplicates links and excludes self/missing/filtered targets", () => {
   const pages = [
@@ -106,7 +120,7 @@ test("block page links participate in graph and backlinks without creating hiera
   }
 });
 
-test("body references and metadata hierarchy retain independent directions and kinds", () => {
+test("hierarchy replaces duplicate parent-to-child links and retains reverse references", () => {
   const parent = page("parent");
   parent.bodyFormat = "notion-markdown";
   parent.syntax = { version: 1, variant: "notdown", extensions: {} };
@@ -119,7 +133,6 @@ test("body references and metadata hierarchy retain independent directions and k
       e.kind,
     ]),
     [
-      ["parent", "child", "link"],
       ["child", "parent", "link"],
       ["parent", "child", "parent"],
     ],

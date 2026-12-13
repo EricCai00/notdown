@@ -1,7 +1,8 @@
 import { editorKind, isEditorKind } from "../document/node-identity";
 import { isListItem } from "../document/list-items";
-import { Fragment, type Node as PMNode } from "prosemirror-model";
+import { Fragment, type Node as PMNode, type ResolvedPos } from "prosemirror-model";
 import {
+  NodeSelection,
   Selection,
   TextSelection,
   type Command,
@@ -9,6 +10,7 @@ import {
   type Transaction,
 } from "prosemirror-state";
 import { convertListItem } from "./editor-convert";
+import type { EditorView } from "prosemirror-view";
 
 export interface EditorBlock {
   /** Position immediately before the block, suitable for nodeDOM(). */
@@ -32,6 +34,8 @@ const hasBlockHead = (node: PMNode) =>
   ["toggle_block", "callout", "synced_block", "blockquote"].includes(
     editorKind(node),
   );
+const hasOwnHeadRow = (node: PMNode) => isGroup(node) || isItem(node) ||
+  (hasBlockHead(node) && (isEditorKind(node.firstChild, "paragraph") || isEditorKind(node.firstChild, "heading")));
 
 function atPath(doc: PMNode, path: readonly number[]) {
   let node = doc;
@@ -102,12 +106,11 @@ export function blockAtPos(doc: PMNode, position: number): EditorBlock | null {
     // A definition body is a container, not a row: expose every child block.
     if (isEditorKind($pos.node(depth), "definition_description")) break;
     if (
-      (isGroup($pos.node(depth)) || hasBlockHead($pos.node(depth))) &&
+      hasOwnHeadRow($pos.node(depth)) &&
       $pos.index(depth) === 0
     )
       return describe(doc, path.slice(0, depth));
     if (!isItem($pos.node(depth))) continue;
-    if ($pos.index(depth) === 0) return describe(doc, path.slice(0, depth));
     // A paragraph/attachment below the row is a child block of its own.
     break;
   }
@@ -232,12 +235,12 @@ function transactionFor(
       tr = state.tr.replaceWith(0, state.doc.content.size, doc.content);
     }
     const position = selected
-      ? positionOf(selected) + 1
+      ? positionOf(selected)
       : tr.mapping.map(fallbackPosition, -1);
     tr.setSelection(
-      Selection.near(
-        tr.doc.resolve(Math.max(0, Math.min(position, tr.doc.content.size))),
-      ),
+      selected?.node.isAtom && NodeSelection.isSelectable(selected.node)
+        ? NodeSelection.create(tr.doc, position)
+        : Selection.near(tr.doc.resolve(Math.max(0, Math.min(position + (selected ? 1 : 0), tr.doc.content.size)))),
     );
     return tr.scrollIntoView();
   } catch {
@@ -276,6 +279,19 @@ export function moveEditorBlock(
   return moveEditorBlocks(state, [fromPos], toPos, placement);
 }
 
+function selectedRows(state: EditorState, positions: readonly number[]) {
+  const rows = [...new Set(positions)]
+    .sort((a, b) => a - b)
+    .map((pos) => blockAtPos(state.doc, pos))
+    .filter((row): row is EditorBlock => !!row);
+  return rows.filter(
+    (row) =>
+      !rows.some(
+        (other) => other.pos !== row.pos && isPrefix(other.path, row.path),
+      ),
+  );
+}
+
 /** Move selected rows atomically in document order, retaining descendants. */
 export function moveEditorBlocks(
   state: EditorState,
@@ -283,16 +299,7 @@ export function moveEditorBlocks(
   toPos: number,
   placement: BlockPlacement,
 ): Transaction | null {
-  const rows = [...new Set(positions)]
-    .sort((a, b) => a - b)
-    .map((pos) => blockAtPos(state.doc, pos))
-    .filter((row): row is EditorBlock => !!row);
-  const selected = rows.filter(
-    (row) =>
-      !rows.some(
-        (other) => other.pos !== row.pos && isPrefix(other.path, row.path),
-      ),
-  );
+  const selected = selectedRows(state, positions);
   const to = blockAtPos(state.doc, toPos);
   if (
     !selected.length ||
@@ -303,10 +310,18 @@ export function moveEditorBlocks(
   const tree = branch(state.doc);
   const moving = selected.map((row) => getBranch(tree, row.path));
   const target = getBranch(tree, to.path);
-  const ordered = placement !== "after" ? moving : [...moving].reverse();
-  for (const item of ordered)
-    if (!moveBranch(state, item, target, placement)) return null;
+  if (!moveBranches(state, moving, target, placement)) return null;
   return transactionFor(state, tree, moving[0]);
+}
+
+function moveBranches(
+  state: EditorState,
+  moving: Branch[],
+  target: Branch,
+  placement: BlockPlacement,
+) {
+  const ordered = placement !== "after" ? moving : [...moving].reverse();
+  return ordered.every((item) => moveBranch(state, item, target, placement));
 }
 
 function moveBranch(
@@ -445,30 +460,158 @@ export function duplicateEditorBlock(state: EditorState, position: number) {
   return transactionFor(state, tree, duplicate);
 }
 
-export const indentEditorBlock: Command = (state, dispatch, view) => {
-  if (state.selection.$from.parent.type.spec.code) return false;
-  const block = blockAtPos(state.doc, state.selection.from);
+export function indentEditorBlock(state: EditorState, dispatch?: (tr: Transaction) => void, _view?: EditorView, allowTextParent = true) {
+  const { selection } = state;
+  if (selection.$from.parent.type.spec.code) return false;
+  const block = blockAtPos(state.doc, selection.from);
   if (!block) return false;
-  const parent = atPath(state.doc, block.path.slice(0, -1)).node;
-  const index = block.path.at(-1)!;
-  if (index === 0 || ((isGroup(parent) || hasBlockHead(parent)) && index === 1))
-    return false;
-  let previousPath = [...block.path.slice(0, -1), index - 1];
-  let previous = atPath(state.doc, previousPath).node;
-  if (isList(previous)) previousPath.push(previous.childCount - 1);
-  const tr = moveEditorBlock(
-    state,
-    block.pos,
-    atPath(state.doc, previousPath).pos,
-    "inside",
-  );
+  if (selection instanceof TextSelection && !selection.empty && isListItem(block.node)) {
+    const last = blockAtPos(state.doc, selection.to);
+    if (last?.pos !== block.pos) {
+      const tr = last && indentListTextRange(state, selection, block, last, allowTextParent);
+      if (!tr) return false;
+      dispatch?.(tr);
+      return true;
+    }
+  }
+  const previousPath = previousIndentTarget(state.doc, block, allowTextParent);
+  if (!previousPath) return false;
+  const tr = selection.empty && isListItem(block.node)
+    ? indentListItemAtCaret(state, block, previousPath)
+    : moveEditorBlock(state, block.pos, atPath(state.doc, previousPath).pos, "inside");
   if (!tr) return false;
   preserveRowCaret(state, tr);
   dispatch?.(tr);
   return true;
-};
+}
 
-export const outdentEditorBlock: Command = (state, dispatch, view) => {
+function previousIndentTarget(doc: PMNode, row: EditorBlock, allowTextParent: boolean) {
+  let path = row.path;
+  // A tagged task, a numbered run, or a separately inserted bullet can begin
+  // a new list wrapper while still having a preceding row at the same level.
+  const startsList = !!row.listNode && path.at(-1) === 0;
+  if (startsList) path = path.slice(0, -1);
+  const index = path.at(-1)!;
+  const parent = atPath(doc, path.slice(0, -1)).node;
+  if (!index || (index === 1 && hasOwnHeadRow(parent))) return null;
+  const previousPath = [...path.slice(0, -1), index - 1];
+  const previous = atPath(doc, previousPath).node;
+  if (!allowTextParent && (isEditorKind(previous, "paragraph") || isEditorKind(previous, "heading"))) return null;
+  if (isList(previous)) previousPath.push(previous.childCount - 1);
+  return previousPath;
+}
+
+function indentListTextRange(state: EditorState, selection: TextSelection, first: EditorBlock, last: EditorBlock, allowTextParent: boolean) {
+  const list = first.listNode;
+  if (!list || last.listPos !== first.listPos || !isListItem(last.node) ||
+    selection.$from.parent !== first.node.firstChild || selection.$to.parent !== last.node.firstChild)
+    return null;
+
+  // An endpoint at the start of the next item does not include its text.
+  const endsBeforeLast = selection.$to.parentOffset === 0;
+  const lastIndex = last.path.at(-1)! - Number(endsBeforeLast);
+  const positions: number[] = [];
+  let pos = first.pos;
+  for (let index = first.path.at(-1)!; index <= lastIndex; index++) {
+    positions.push(pos);
+    pos += list.child(index).nodeSize;
+  }
+  const change = changeSelectedBlockIndent(state, positions, false, { firstItemAsParent: true, allowTextParent });
+  if (!change) return null;
+  const from = change.positions[0] + 2 + selection.$from.parentOffset;
+  const endOffset = endsBeforeLast ? list.child(lastIndex).firstChild!.content.size : selection.$to.parentOffset;
+  const to = change.positions.at(-1)! + 2 + endOffset;
+  return change.tr.setSelection(selection.anchor === selection.from
+    ? TextSelection.create(change.tr.doc, from, to)
+    : TextSelection.create(change.tr.doc, to, from));
+}
+
+function hasListMarkup(node: PMNode, template: PMNode, attrs: PMNode["attrs"]) {
+  const expected = { ...attrs };
+  for (const key of Object.keys(expected)) {
+    if (key.startsWith("source")) expected[key] = node.attrs[key];
+  }
+  return node.hasMarkup(template.type, expected, template.marks);
+}
+
+function indentListItemAtCaret(
+  state: EditorState,
+  row: EditorBlock,
+  previousPath: readonly number[],
+) {
+  const tree = branch(state.doc);
+  const moving = getBranch(tree, row.path);
+  const previous = getBranch(tree, previousPath);
+  if (!moveBranch(state, moving, previous, "inside")) return null;
+
+  // The row is now at the original depth of its direct child lists.
+  const owner = moving.parent!.parent!;
+  for (const list of moving.children.filter(child => isList(child.node))) {
+    detach(list);
+    const last = owner.children.at(-1)!;
+    const attrs = { ...list.node.attrs };
+    if (isEditorKind(list.node, "ordered_list")) attrs.order = last.node.attrs.order;
+    if (typeof attrs.tight === "boolean") attrs.tight = last.node.attrs.tight;
+    if (!hasListMarkup(last.node, list.node, attrs)) {
+      attach(owner, owner.children.length, list);
+      continue;
+    }
+    if (list.node.attrs.tight === false && last.node.attrs.tight === true) {
+      last.node = last.node.type.create({ ...last.node.attrs, tight: false }, last.node.content, last.node.marks);
+    }
+    for (const child of list.children.splice(0)) attach(last, last.children.length, child);
+  }
+  return transactionFor(state, tree, moving);
+}
+
+/** Indent or lift adjacent visual rows, including rows held in different list wrappers. */
+export function changeSelectedBlockIndent(
+  state: EditorState,
+  positions: readonly number[],
+  outdent: boolean,
+  { firstItemAsParent = false, allowTextParent = true } = {},
+) {
+  const rows = selectedRows(state, positions);
+  const first = rows[0];
+  if (!first) return null;
+  const tree = branch(state.doc);
+  const moving = rows.map((row) => getBranch(tree, row.path));
+  const owner = getBranch(tree, first.path.slice(0, first.listNode ? -2 : -1));
+  const siblings = owner.children.flatMap(child => isList(child.node) ? child.children : [child]);
+  const start = siblings.indexOf(moving[0]);
+  if (start < 0 || !moving.every((row, i) => row === siblings[start + i])) return null;
+  if (outdent) {
+    if (!owner.parent || !(isItem(owner.node) || isGroup(owner.node) || hasBlockHead(owner.node)) ||
+        (hasOwnHeadRow(owner.node) && moving.includes(owner.children[0]))) return null;
+    if (isListItem(owner.node) && first.listNode && rows.every(row => row.listPos === first.listPos)) {
+      if (!liftListRows(state, moving, owner)) return null;
+    } else if (!moveBranches(state, moving, owner, "after")) return null;
+  } else {
+    // A text range starting with the first item can use that item as its parent.
+    const previousPath = previousIndentTarget(state.doc, first, allowTextParent);
+    if (previousPath) {
+      if (!moveBranches(state, moving, getBranch(tree, previousPath), "inside")) return null;
+    } else if (!firstItemAsParent || rows.length < 2 || !moveBranches(state, moving.slice(1), moving[0], "inside")) return null;
+  }
+
+  const tr = transactionFor(state, tree, moving[0]);
+  return tr && { tr, positions: moving.map(positionOf) };
+}
+
+function liftListRows(state: EditorState, moving: Branch[], target: Branch) {
+  const last = moving.at(-1)!;
+  const sourceList = last.parent!;
+  const after = sourceList.children.slice(sourceList.children.indexOf(last) + 1);
+  if (after.length) {
+    const child = last.children.at(-1);
+    const tail: Branch = child?.node.type === sourceList.node.type ? child : { node: sourceList.node, children: [], parent: null };
+    for (const row of after) { detach(row); attach(tail, tail.children.length, row); }
+    if (tail !== child) attach(last, last.children.length, tail);
+  }
+  return moveBranches(state, moving, target, "after");
+}
+
+export function outdentEditorBlock(state: EditorState, dispatch?: (tr: Transaction) => void, _view?: EditorView, allowTextParent = true) {
   if (state.selection.$from.parent.type.spec.code) return false;
   const block = blockAtPos(state.doc, state.selection.from);
   if (!block) return false;
@@ -477,16 +620,8 @@ export const outdentEditorBlock: Command = (state, dispatch, view) => {
     if (isItem(container.node)) {
       const tree = branch(state.doc);
       const moving = getBranch(tree, block.path);
-      const sourceList = moving.parent!;
-      const after = sourceList.children.slice(sourceList.children.indexOf(moving) + 1);
-      if (after.length) {
-        const last = moving.children.at(-1);
-        const tail: Branch = last?.node.type === sourceList.node.type ? last : { node: sourceList.node, children: [], parent: null };
-        for (const child of after) { detach(child); attach(tail, tail.children.length, child); }
-        if (tail !== last) attach(moving, moving.children.length, tail);
-      }
       const target = getBranch(tree, block.path.slice(0, -2));
-      if (!moveBranch(state, moving, target, "after")) return false;
+      if (!liftListRows(state, [moving], target)) return false;
       const tr = transactionFor(state, tree, moving);
       if (!tr) return false;
       preserveRowCaret(state, tr);
@@ -513,8 +648,9 @@ export const outdentEditorBlock: Command = (state, dispatch, view) => {
     !hasBlockHead(parent.node)
   )
     return false;
-  if (block.path.at(-1) === 0) return false;
-  if (isGroup(parent.node) || hasBlockHead(parent.node)) {
+  if (block.path.at(-1) === 0 && hasOwnHeadRow(parent.node)) return false;
+  if ((isGroup(parent.node) || hasBlockHead(parent.node)) &&
+      (isGroup(block.node) || allowTextParent && (isEditorKind(block.node, "paragraph") || isEditorKind(block.node, "heading")))) {
     const tree = branch(state.doc);
     const moving = getBranch(tree, block.path);
     const owner = moving.parent!;
@@ -522,8 +658,6 @@ export const outdentEditorBlock: Command = (state, dispatch, view) => {
     const following = owner.children.splice(owner.children.indexOf(moving) + 1);
     if (following.length) {
       if (!isGroup(moving.node)) {
-        if (!["paragraph", "heading"].includes(editorKind(moving.node)))
-          return false;
         const head = branch(moving.node, moving);
         moving.node = state.schema.nodes["structure.nested_block"].create(null, moving.node);
         moving.children = [head];
@@ -544,7 +678,7 @@ export const outdentEditorBlock: Command = (state, dispatch, view) => {
   preserveRowCaret(state, tr);
   dispatch?.(tr);
   return true;
-};
+}
 
 function preserveRowCaret(state: EditorState, tr: Transaction) {
   if (!state.selection.empty || !tr.selection.$from.parent.isTextblock) return;
@@ -558,6 +692,53 @@ function preserveRowCaret(state: EditorState, tr: Transaction) {
     ),
   );
 }
+
+const isWritingRow = (node: PMNode) => isEditorKind(node, "paragraph") || isEditorKind(node, "heading");
+const isWritingContainer = (node: PMNode) =>
+  isEditorKind(node, "bullet_list") || isEditorKind(node, "ordered_list") ||
+  isListItem(node) || (isGroup(node) && !node.firstChild?.attrs.toggle);
+
+function nextWritingRow($cursor: ResolvedPos) {
+  for (let depth = $cursor.depth - 1; depth >= 0; depth--) {
+    const parent = $cursor.node(depth);
+    if (depth && !isWritingContainer(parent)) return null;
+    let node = parent.maybeChild($cursor.index(depth) + 1);
+    if (!node) continue;
+    let pos = $cursor.after(depth + 1);
+    while (isWritingContainer(node) && node.firstChild) { node = node.firstChild; pos++; }
+    return isWritingRow(node) ? $cursor.doc.resolve(pos + 1) : null;
+  }
+  return null;
+}
+
+/** Join the next row in reading order, even when its list wrapper is at another depth. */
+export const deleteEditorBlockForward: Command = (state, dispatch) => {
+  const $cursor = state.selection instanceof TextSelection && state.selection.$cursor;
+  if (!$cursor || !isWritingRow($cursor.parent) || $cursor.parentOffset !== $cursor.parent.content.size) return false;
+  const next = nextWritingRow($cursor);
+  if (!next || !$cursor.parent.type.validContent($cursor.parent.content.append(next.parent.content))) return false;
+
+  let depth = next.depth;
+  let children = Fragment.empty;
+  const owner = next.node(-1);
+  if (next.index(-1) === 0 && (isListItem(owner) || isGroup(owner))) {
+    // The head paragraph is required. Remove its row, moving its remaining
+    // blocks to the join so a synthetic empty marker cannot be left behind.
+    children = owner.content.cut(next.parent.nodeSize);
+    depth--;
+    if (isListItem(owner) && next.node(depth - 1).childCount === 1) depth--;
+  }
+  const tr = state.tr.delete(next.before(depth), next.after(depth));
+  if (children.size) {
+    const at = tr.doc.resolve(tr.mapping.map($cursor.after(), -1));
+    if (!at.parent.canReplace(at.index(), at.index(), children)) return false;
+    tr.insert(at.pos, children);
+  }
+  if (next.parent.content.size) tr.insert($cursor.pos, next.parent.content);
+  tr.setSelection(TextSelection.create(tr.doc, $cursor.pos));
+  dispatch?.(tr.setMeta("isolateHistory", true).scrollIntoView());
+  return true;
+};
 
 /** At a row start, remove its list format before joining it to another row. */
 export const backspaceEditorBlock: Command = (state, dispatch, view) => {
@@ -578,9 +759,30 @@ export const backspaceEditorBlock: Command = (state, dispatch, view) => {
     return true;
   }
   const parent = atPath(state.doc, block.path.slice(0, -1)).node;
+  const previous = state.doc.resolve(block.pos).nodeBefore;
+  if (
+    isListItem(parent) &&
+    isEditorKind(block.node, "paragraph") &&
+    previous && (isEditorKind(previous, "bullet_list") || isEditorKind(previous, "ordered_list"))
+  ) {
+    const item = previous.lastChild!;
+    const head = item.firstChild!;
+    const itemPos = block.pos - 1 - item.nodeSize;
+    const tr = state.tr.delete(block.pos, block.end);
+    const next = tr.doc.resolve(block.pos).nodeAfter;
+    // Removing the marker may have split the list around the blank paragraph.
+    const attrs = isEditorKind(previous, "ordered_list")
+      ? { ...previous.attrs, order: previous.attrs.order + previous.childCount + 1 }
+      : previous.attrs;
+    if (next && hasListMarkup(next, previous, attrs)) tr.join(block.pos);
+    const join = itemPos + 2 + head.content.size;
+    if (block.node.content.size) tr.insert(join, block.node.content);
+    tr.setSelection(TextSelection.create(tr.doc, join));
+    dispatch?.(tr.scrollIntoView());
+    return true;
+  }
   if ((isGroup(parent) || isItem(parent)) && block.path.at(-1)! > 0)
     return outdentEditorBlock(state, dispatch, view);
-  const previous = state.doc.resolve(block.pos).nodeBefore;
   if (!isEditorKind(block.node, "paragraph") || !previous || !isList(previous))
     return false;
   let end = block.pos - 1;

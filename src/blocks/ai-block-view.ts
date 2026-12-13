@@ -1,5 +1,6 @@
 import type { Node as PMNode } from "prosemirror-model";
 import type { EditorView, NodeView } from "prosemirror-view";
+import { collapseTouchToolbar } from "../editor/touch-block-toolbar";
 import { closeHistory } from "prosemirror-history";
 import { createElement, AtSign, Check, ChevronDown, CircleCheck, FileText, Info, Link2, ListOrdered, Quote, User, Calendar, X, ThumbsUp, ThumbsDown, SlidersHorizontal } from "lucide";
 import { api, type Page } from "../shared/types";
@@ -97,6 +98,7 @@ export class AiBlockView implements NodeView {
     this.good.title = "Good response — local to this session"; this.bad.title = "Bad response — local to this session";
     const settings = button("Settings", () => { this.editing = true; this.refresh(); }, SlidersHorizontal); settings.title = "Settings";
     actions.append(this.good, this.bad, settings); this.toolbar.append(actions, this.run);
+    collapseTouchToolbar(view, this.toolbar, "AI block actions");
     this.controls.append(this.panel, this.toolbar); this.dom.append(this.controls, this.contentDOM, this.status);
     document.addEventListener("pointerdown", this.outside); this.refresh();
   }

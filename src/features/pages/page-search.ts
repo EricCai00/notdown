@@ -1,5 +1,9 @@
 import type { Page } from "../../shared/types";
 
+export function searchTerms(query: string): string[] {
+  return [...query.trim().toLocaleLowerCase().matchAll(/"([^"]+)"|(\S+)/g)].map(match => match[1] ?? match[2]);
+}
+
 /** Literal CJK-aware matching, with exact quoted phrases and title priority. */
 export function searchPages(
   pages: Page[],
@@ -16,9 +20,7 @@ export function searchPages(
       ? visited
       : [...pages].sort((a, b) => b.updated.localeCompare(a.updated));
   }
-  const phrases = [...raw.matchAll(/"([^"]+)"|(\S+)/g)].map(
-    (match) => match[1] ?? match[2],
-  );
+  const phrases = searchTerms(raw);
   const rank = (page: Page): number => {
     const title = page.title.toLocaleLowerCase();
     const body =

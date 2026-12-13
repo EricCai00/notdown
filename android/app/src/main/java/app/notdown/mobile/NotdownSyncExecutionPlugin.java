@@ -77,7 +77,8 @@ public class NotdownSyncExecutionPlugin extends Plugin {
             String token = call.getString("token", "");
             SyncForegroundService service = SyncForegroundService.instance;
             if (!tokens.contains(token) || service == null || !service.contains(token)) { call.reject("Sync session ended."); return; }
-            service.update(token, call.getInt("completed", 0), call.getInt("total", 0)); call.resolve();
+            service.update(token, call.getString("phase", "preparing"), call.getInt("completed", 0), call.getInt("total", 0),
+                call.getInt("attachmentsChecked", 0), call.getInt("attachmentsTotal", 0)); call.resolve();
         });
     }
     @PluginMethod public void finish(PluginCall call) {

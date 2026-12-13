@@ -1,6 +1,12 @@
 import express from "express";
+import { importNotabilityPages } from "./notability-import";
+import { maxNoteBytes, noteContentType, openNoteArchive } from "../src/features/notability/archive";
 import { PageSnapshots } from "./page-snapshots";
+import { createAgentService } from "./agent-service.js";
+import { isAgentTool } from "./agent-tools.js";
+import type { createAgentGrant } from "./agent-connections.js";
 import { pageSnapshotHeader } from "../src/shared/page-snapshot";
+import type { ExternalLibrary } from "../src/features/references/external-entity";
 import { contentServices } from "./content-services";
 import { linkPreviews } from "./link-previews";
 import { bookmarks, bookmarkPageReader, type BookmarkProxyResolver } from "./bookmarks";
@@ -24,6 +30,7 @@ import { QuartoNotebook } from "./quarto-notebook";
 import { checkRuntime } from "./runtime-check";
 import { WebDavError } from "../src/sync/webdav";
 import type { BrowserVaultManagement } from "./browser-vaults.js";
+import type { ExternalReferenceReader } from "../src/vault/external-entities";
 
 export function createApp(options: {
   vaultPath: string;
@@ -32,13 +39,16 @@ export function createApp(options: {
   recycleFile?: (filename: string) => Promise<void>;
   openFile?: (filename: string) => Promise<void>;
   accessToken?: string;
+  agentGrant?: ReturnType<typeof createAgentGrant>;
   vaultManagement?: BrowserVaultManagement;
   notionImportTransport?: Parameters<typeof prepareNotionImport>[1];
   notionImportBatchLimits?: ConstructorParameters<typeof NotionImportSession>[2];
   bookmarkProxyResolver?: BookmarkProxyResolver;
+  readExternalReferences?: ExternalReferenceReader;
 }) {
   const app = express();
   const pageSnapshots = new PageSnapshots();
+  let startupReferences: { token: string; read: () => Promise<ExternalLibrary> } | undefined;
   let gitHistory: ReturnType<typeof createGitHistory>;
   const vault = createVault(options.vaultPath, { recycleFile: options.recycleFile, onChange: () => gitHistory?.changed() });
   gitHistory = createGitHistory(vault);
@@ -70,7 +80,15 @@ export function createApp(options: {
       res.status(403).json({ error: "This origin cannot access the local vault" });
       return;
     }
-    if (options.accessToken && req.get("X-Notdown-Desktop") !== options.accessToken) {
+    if (options.agentGrant && !origin && req.method === "GET" && req.path === "/api/agent/identity") {
+      const proof = options.agentGrant.identity(req.get("X-Notdown-Challenge"));
+      if (proof) res.setHeader("X-Notdown-Proof", proof);
+      res.setHeader("Cache-Control", "no-store");
+      res.status(proof ? 204 : 403).end();
+      return;
+    }
+    const agentCall = !!options.agentGrant && !origin && req.method === "POST" && /^\/api\/agent\/[a-z_]+$/.test(req.path);
+    if (options.accessToken && req.get("X-Notdown-Desktop") !== options.accessToken && !agentCall) {
       res.status(403).json({ error: "This desktop vault is available only inside its application window" });
       return;
     }
@@ -88,7 +106,7 @@ export function createApp(options: {
     if (
       req.path.startsWith("/api/") &&
       ["POST", "PUT", "PATCH", "DELETE"].includes(req.method) &&
-      !req.is("application/json")
+      !req.is("application/json") && !(req.method === "POST" && req.path === "/api/import/notability/file" && req.is(noteContentType))
     ) {
       res.status(415).json({ error: "Write requests must use application/json" });
       return;
@@ -102,6 +120,20 @@ export function createApp(options: {
       Promise.resolve(handler(req, res)).catch(next);
     };
 
+  const invokeAgent = createAgentService(vault);
+  app.post("/api/agent/:tool", route(async (req, res) => {
+    const name = String(req.params.tool);
+    res.setHeader("Cache-Control", "no-store");
+    if (!isAgentTool(name)) throw new VaultError(404, "Unknown agent tool.");
+    if (options.accessToken && req.get("X-Notdown-Desktop") !== options.accessToken && !options.agentGrant?.permits(name, req.get("Authorization"))) {
+      throw new VaultError(403, "This vault has not granted this agent operation.");
+    }
+    try { return res.json(await invokeAgent(name, req.body)); }
+    catch (error) {
+      if (error instanceof z.ZodError) throw new VaultError(400, "Invalid agent tool arguments.", { issues: error.issues });
+      throw error;
+    }
+  }));
   const files=syntaxFiles(vault);
   if (options.vaultManagement) {
     app.get("/api/vaults", route(async (_req, res) => {
@@ -116,7 +148,7 @@ export function createApp(options: {
     }));
     app.post("/api/vaults/open", route(async (req, res) => res.json(await options.vaultManagement!.open(req.body ?? {}))));
   }
-  app.get("/api/sync/:action", route(async (req, res) => { res.setHeader("Cache-Control", "no-store"); return res.json(await vault.sync.handle(String(req.params.action), "GET")); }));
+  app.get("/api/sync/:action", route(async (req, res) => { res.setHeader("Cache-Control", "no-store"); return res.json(await vault.sync.handle(String(req.params.action), "GET", { pageId: req.query.pageId })); }));
   app.post("/api/sync/:action", route(async (req, res) => { res.setHeader("Cache-Control", "no-store"); return res.json(await vault.sync.handle(String(req.params.action), "POST", req.body)); }));
   app.get("/api/database-storage/migration", route(async (_req, res) => res.json(await vault.databaseStorage.plan())));
   app.post("/api/database-storage/migration", route(async (req, res) => res.json(await vault.databaseStorage.migrate(req.body?.baseRevision))));
@@ -129,6 +161,7 @@ export function createApp(options: {
   app.put("/api/databases/:id/icon", route(async (req, res) => res.json(await vault.databases.updateIcon(String(req.params.id), req.body))));
   app.post("/api/databases/:id/display", route(async (req, res) => res.json(await vault.databases.display(String(req.params.id), req.body))));
   app.get("/api/data-sources", route(async (req, res) => { res.setHeader("Cache-Control", "no-store"); return res.json(await vault.databases.listSources(req.query.includeTrashed === "true")); }));
+  app.get("/api/data-sources/schemas", route(async (_req, res) => { res.setHeader("Cache-Control", "no-store"); return res.json(await vault.databases.schemas()); }));
   app.post("/api/data-sources/:id/trash", route(async (req, res) => res.json(await vault.databases.trashSource(String(req.params.id), req.body))));
   app.post("/api/data-sources/:id/recycle", route(async (req, res) => res.json(await vault.databases.recycleSource(String(req.params.id), req.body))));
   app.post("/api/data-sources/:id/move", route(async (req, res) => res.json(await vault.databases.moveSource(String(req.params.id), req.body))));
@@ -241,6 +274,13 @@ export function createApp(options: {
     if (imports.size >= 3) imports.delete(imports.keys().next().value!);
     imports.set(plan.id, plan);
   };
+  app.post("/api/import/notability/file", express.raw({ type: noteContentType, limit: maxNoteBytes }), route(async (req, res) => {
+    const name = req.query.name;
+    if (typeof name !== "string" || !/^[^/\\\u0000-\u001f]{1,250}\.note$/i.test(name) || !Buffer.isBuffer(req.body)) throw new VaultError(400, "Select a .note file.");
+    try { openNoteArchive(req.body); } catch { throw new VaultError(422, "Unreadable Notability archive or unsupported Session.plist."); }
+    res.status(201).json(await vault.uploadAsset(name, noteContentType, req.body));
+  }));
+  app.post("/api/import/notability/pages", route(async (req, res) => res.json(await importNotabilityPages(vault, req.body))));
   app.post("/api/import/preview", route(async (req, res) => {
     const plan = prepareMarkdownImport(req.body);
     rememberImportPlan(plan);
@@ -304,7 +344,16 @@ export function createApp(options: {
       }
     });
   }));
-  app.get('/api/external-entities', route(async (_req, res) => { res.setHeader('Cache-Control', 'no-store'); return res.json(await vault.externalEntities.list()); }));
+  app.get('/api/external-entities', route(async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (startupReferences && req.get(pageSnapshotHeader) === startupReferences.token) {
+      const { read } = startupReferences;
+      startupReferences = undefined;
+      return res.json(await read());
+    }
+    if (!req.get(pageSnapshotHeader)) startupReferences = undefined;
+    return res.json(await vault.externalEntities.list(options.readExternalReferences));
+  }));
   app.put('/api/external-entities/binding', route(async (req, res) => res.json(await vault.externalEntities.bind(req.body.key, req.body.localId, req.body.baseRevision))));
   app.get('/api/people', route(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -372,9 +421,22 @@ export function createApp(options: {
   app.get(
     "/api/pages",
     route(async (req, res) => {
-      const pages = await vault.list({ includeTrashed: req.query.includeTrashed === "true" });
-      res.setHeader("Cache-Control", "no-store");
       const previous = req.get(pageSnapshotHeader);
+      const includeTrashed = req.query.includeTrashed === "true";
+      res.setHeader("Cache-Control", "no-store");
+      if (previous && !includeTrashed) {
+        if (previous === "initial") {
+          const { pages, databases, readReferences } = await vault.navigationSnapshot();
+          const response = pageSnapshots.encode(pages, previous);
+          // Keep only the latest startup's reference input. Ordinary requests
+          // still read fresh files and can run independently of this lookup.
+          startupReferences = { token: response.snapshot, read: () => readReferences(undefined, options.readExternalReferences) };
+          return res.json({ ...response, databases });
+        }
+        const { pages, databases } = await vault.listWorkspace();
+        return res.json({ ...pageSnapshots.encode(pages, previous), databases });
+      }
+      const pages = await vault.list({ includeTrashed });
       return res.json(previous ? pageSnapshots.encode(pages, previous) : pages);
     }),
   );
@@ -446,7 +508,13 @@ export function createApp(options: {
     }),
   );
   app.get("/api/assets/info", route(async (req, res) => { res.setHeader("Cache-Control", "no-store"); return res.json(await vault.assetInfo(req.query.path)); }));
-  app.get("/api/assets", route(async (_req, res) => { res.setHeader("Cache-Control", "no-store"); return res.json(await vault.listAssets()); }));
+  app.get("/api/assets", route(async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    const controller = new AbortController(), cancel = () => controller.abort();
+    res.once("close", cancel);
+    try { return res.json(await vault.listAssets({ references: req.query.references !== "false", signal: controller.signal })); }
+    finally { res.off("close", cancel); }
+  }));
   app.post(
     "/api/assets",
     route(async (req, res) => {

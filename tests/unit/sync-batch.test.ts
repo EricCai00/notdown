@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import { createVault } from "../../src/vault/vault";
 import { nodeVaultPlatform } from "../../server/vault-platform";
 import { synchronize } from "../../src/sync/engine";
+import { hashBytes } from "../../src/vault/crypto";
 import { absent, itemRevision, type SyncItem } from "../../src/sync/protocol";
 import { TestSyncRemote } from "./sync-fixture";
 
@@ -19,6 +20,39 @@ async function setup(t: test.TestContext) {
   return { directory, item };
 }
 const original = (item: SyncItem) => ({ item, expectedRevision: itemRevision(absent(item)) });
+
+test("attachment comparisons and writes recover the vault and only read the target files", async t => {
+  const { directory } = await setup(t), root = path.join(directory, "attachments");
+  let pageScans = 0, metadataReads = 0;
+  const vault = createVault(root, { ...nodeVaultPlatform, fs: { ...nodeVaultPlatform.fs,
+    async readdir(folder, options) {
+      if (folder === path.join(root, "pages")) pageScans++;
+      return nodeVaultPlatform.fs.readdir(folder, options);
+    },
+    async lstat(file) {
+      if (file === path.join(root, "metadata.json")) metadataReads++;
+      return nodeVaultPlatform.fs.lstat(file);
+    },
+  } });
+  await vault.create({ title: "Unrelated page", body: "preserve these bytes" });
+  const relative = "assets/example.bin", bytes = Buffer.from([0xff, 0, 17]);
+  const item: SyncItem = { kind: "asset", key: "asset:" + relative, value: { hash: hashBytes(bytes), size: bytes.length } };
+  const missing = absent(item);
+  pageScans = metadataReads = 0;
+  assert.deepEqual(await vault.syncStore.readItems([item]), [missing]);
+  await assert.rejects(vault.syncStore.apply(item, itemRevision(missing), Buffer.from("bad")), /checksum/);
+  assert.equal(await vault.syncStore.apply(item, itemRevision(missing), bytes), true);
+  assert.deepEqual(await vault.syncStore.readItem(item), item);
+
+  // Simulate a process stop after journaling a replacement, before replacing the attachment.
+  const replacement = Buffer.from("recovered bytes"), file = path.join(root, relative);
+  await fs.writeFile(path.join(root, ".history/sync/pending.json"), JSON.stringify({ id: randomUUID(),
+    files: [{ path: relative, before: bytes.toString("base64"), after: replacement.toString("base64") }] }));
+  assert.equal(await vault.syncStore.apply(missing, itemRevision(item)), false);
+  assert.deepEqual(await fs.readFile(file), replacement);
+  assert.equal(pageScans, 0);
+  assert.equal(metadataReads, 0);
+});
 
 test("200-page first download scans by batch and commits metadata twice", async t => {
   const { directory, item } = await setup(t); const root = path.join(directory, "target");

@@ -1,7 +1,7 @@
 import { randomUUID } from "../vault/crypto";
-import { VaultError } from "../vault/vault";
+import { assertId, VaultError } from "../vault/vault";
 import type { createVaultSyncStore } from "../vault/sync-store";
-import { itemRevision, type SyncItem } from "./protocol";
+import { itemRevision, type PageSyncStatus, type SyncItem } from "./protocol";
 import { synchronize, type SyncProgress } from "./engine";
 import { createCloudClient, signInCloud, type CloudConnection, type CloudVault } from "./supabase";
 import { createWebDavClient, webDavAddress, webDavRetryAt, WebDavError, type WebDavConnection } from "./webdav";
@@ -14,7 +14,8 @@ export type SyncStatus = {
   provider?: "supabase" | "webdav"; folder?: string; nextSyncAt?: number; retryAt?: number; needsSignIn?: boolean;
   signedIn: boolean; enabled: boolean; running: boolean; url: string; key: string;
   email?: string; vaultId?: string; vaultName?: string; lastSyncedAt?: string;
-  conflicts: number; error?: string; progress?: SyncProgress;
+  conflicts: number; error?: string; progress?: SyncProgress; cloudCheckpoint?: SyncProgress["cloudCheckpoint"];
+  page?: PageSyncStatus;
 };
 type Connection = CloudConnection | WebDavConnection;
 export type CloudNotebook = CloudVault & { folder?: string };
@@ -33,8 +34,12 @@ export function createSyncService(store: Storage, storageId: string, fetcher: ty
     return { value, api: isDav(value) ? createWebDavClient(value, value => store.writeConnection(value), fetcher)
       : createCloudClient(value, value => store.writeConnection(value), fetcher) };
   }
-  async function status(): Promise<SyncStatus> {
-    const [value, state, conflicts] = await Promise.all([connection(), store.readState(), store.conflicts()]);
+  async function status(pageId?: string): Promise<SyncStatus> {
+    if (pageId !== undefined) assertId(pageId);
+    const [value, state, conflicts] = await Promise.all([connection(), store.readState(), store.conflictKeys()]);
+    const boundState = value?.vaultId && state?.binding === bindingFor(value) ? state : null;
+    const page = pageId && value?.enabled && value.vaultId && !job.task
+      ? await store.pageStatus(pageId, boundState, new Set(conflicts)) : undefined;
     const deadline = Math.max(job.retryAt ?? 0, value && isDav(value) ? webDavRetryAt(value) ?? 0 : 0);
     const retryAt = deadline > Date.now() ? deadline : undefined;
     job.retryAt = retryAt;
@@ -42,6 +47,7 @@ export function createSyncService(store: Storage, storageId: string, fetcher: ty
       provider: value && isDav(value) ? "webdav" : "supabase", folder: value && isDav(value) ? value.folder : undefined,
       url: value?.url ?? "", key: value && !isDav(value) ? value.key : "", email: value ? isDav(value) ? value.username : value.session.user.email : undefined,
       vaultId: value?.vaultId, vaultName: value?.vaultName, lastSyncedAt: state?.lastSyncedAt,
+      cloudCheckpoint: boundState?.cloudCheckpoint, ...(page ? { page } : {}),
       conflicts: conflicts.length, error: job.error ?? (value && isDav(value) && value.needsSignIn ? "WebDAV needs you to sign in again with a valid application password." : retryAt ? waitingMessage : undefined),
       progress: job.progress, needsSignIn: job.needsSignIn || !!(value && isDav(value) && value.needsSignIn),
       retryAt, nextSyncAt: Math.max(job.nextSyncAt ?? 0, retryAt ?? 0) };
@@ -75,7 +81,7 @@ export function createSyncService(store: Storage, storageId: string, fetcher: ty
           job.nextSyncAt = error.retryAt;
           job.retryAt = error.retryAt;
         }
-        if ([401, 403].includes(error.status)) job.needsSignIn = true;
+        if (!error.retryAt && [401, 403].includes(error.status)) job.needsSignIn = true;
       }
       throw error;
     }).finally(async () => { try { await lease?.finish(); } finally { job.task = undefined; } });
@@ -84,7 +90,7 @@ export function createSyncService(store: Storage, storageId: string, fetcher: ty
   async function handle(action: string, method: string, input: any = {}): Promise<unknown> {
     // This read never queues behind local file transactions or scans conflict bodies.
     if (method === "GET" && action === "progress") return { running: !!job.task, progress: job.progress, error: job.error, retryAt: job.retryAt };
-    if (method === "GET" && action === "status") return status();
+    if (method === "GET" && action === "status") return status(input.pageId);
     if (method === "GET" && action === "vaults") return (await client()).api.vaults();
     if (method === "GET" && action === "notebooks") {
       const { value, api } = await client();

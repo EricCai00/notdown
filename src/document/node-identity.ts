@@ -1,3 +1,4 @@
+import { localAssetPath } from "../features/assets/asset-model";
 import {
   DOMSerializer,
   type Attrs,
@@ -44,6 +45,7 @@ export const nodeNames: Record<string, string> = {
   audio: "block.audio",
   video: "block.video",
   pdf: "block.pdf",
+  handwriting: "block.handwriting",
   equation: "block.math_block",
   table: "block.table",
   image: "inline.image",
@@ -178,6 +180,8 @@ export function editorNodeType(
     ["audio", "video", "pdf"].includes(attrs?.type)
   )
     kind = attrs!.type;
+  else if (kind === "media_block" && attrs?.type === "file" && /\.note$/i.test(localAssetPath(attrs.src) ?? ""))
+    kind = "handwriting";
   else if (kind === "heading" && attrs?.toggle) kind = "toggle_heading";
   const type = schema.nodes[id || nodeName(kind)];
   if (!type) throw new RangeError("Unknown editor node: " + kind);
@@ -215,6 +219,8 @@ export function namedNodeSpecs(
     audio: ["media_block", { type: "audio" }],
     video: ["media_block", { type: "video" }],
     pdf: ["media_block", { type: "pdf" }],
+    // Keep the portable file tag in both Markdown encodings.
+    handwriting: ["media_block", { type: "file" }],
     toggle_heading: ["heading", { toggle: true }],
     owned_page: ["child_page", {}],
   };

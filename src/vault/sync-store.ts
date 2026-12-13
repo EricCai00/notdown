@@ -6,17 +6,20 @@ import { hashBytes, randomUUID } from "./crypto";
 import { VaultError, assertId, type Page, type PageInput } from "./vault";
 import type { VaultPlatform, StorageError } from "./platform";
 import { externalKey, type ExternalObservation } from "../features/references/external-entity";
-import { absent, itemRevision, stateRevision, validateItem, type SyncItem, type SyncState, type SyncConflict, type SyncApply } from "../sync/protocol";
+import { absent, itemRevision, sameItem, stateRevision, validateItem, type PageSyncStatus, type SyncItem, type SyncState, type SyncConflict, type SyncApply } from "../sync/protocol";
 
 type StoredPage = { page: Page; source: string; filePath: string; metadata: Record<string, unknown> };
 type Index = { version: 1; pages: Record<string, Record<string, unknown>>; [key: string]: unknown };
 type Host = {
   databaseDocuments(): Promise<DatabaseDocument[]>;
+  databaseDocument(id: string): DatabaseDocument | undefined;
+  navigationEntry(id: string): Promise<{ stored: StoredPage; index: Index }>;
   portableMetadata(id: string, value: Record<string, unknown>): Record<string, unknown>;
   projectPageMetadata(id: string, value: Record<string, unknown>): Promise<Record<string, unknown>>;
   expandMetadata(files: DatabaseFileChange[]): Promise<DatabaseFileChange[]>;
   root: string; platform: VaultPlatform;
   serialize<T>(operation: () => Promise<T>): Promise<T>;
+  prepareRead(): Promise<void>;
   scan(): Promise<Map<string, StoredPage>>;
   readMetadata(): Promise<Index>;
   safeDirectory(directory: string): Promise<void>;
@@ -45,6 +48,7 @@ export function createVaultSyncStore(host: Host) {
   const history = path.join(root, ".history", "sync");
   const journal = path.join(history, "pending.json");
   const conflictDir = path.join(history, "conflicts");
+  let contentGeneration = 0;
   async function ready() {
     await host.safeDirectory(path.join(root, ".notdown")); await host.safeDirectory(local);
     await host.safeDirectory(path.join(root, ".history")); await host.safeDirectory(history);
@@ -58,7 +62,11 @@ export function createVaultSyncStore(host: Host) {
     } catch (error) { if ((error as StorageError).code === "ENOENT") return null; throw error; }
   }
   async function readJson<T>(file: string): Promise<T | null> {
-    const bytes = await readBytes(file); return bytes === null ? null : JSON.parse(bytes.toString("utf8"));
+    try {
+      const stat = await fs.lstat(file);
+      if (!stat.isFile() || stat.isSymbolicLink()) throw new VaultError(422, "Invalid sync file");
+      return JSON.parse(await fs.readFile(file, "utf8"));
+    } catch (error) { if ((error as StorageError).code === "ENOENT") return null; throw error; }
   }
   async function directories(relative: string) {
     let folder = root;
@@ -75,6 +83,7 @@ export function createVaultSyncStore(host: Host) {
     catch (error) { if ((error as StorageError).code === "ENOENT") return; throw error; }
     const pending = await readJson<{ id: string; files: FileChange[]; snapshot?: Snapshot; snapshots?: Snapshot[] }>(journal);
     if (!pending) return;
+    contentGeneration++;
     if (!Array.isArray(pending.files) || pending.files.length > 10000 || new Set(pending.files.map(file => file.path)).size !== pending.files.length)
       throw new VaultError(422, "Invalid sync recovery record");
     for (const file of pending.files) {
@@ -132,7 +141,8 @@ export function createVaultSyncStore(host: Host) {
   }
   async function commit(changes: Change[], snapshot: Snapshot | Snapshot[]) {
     await ready(); await recover();
-    const expanded = await host.expandMetadata(changes.map(change => ({ path: change.path, before: change.expected?.toString("utf8") ?? null, after: change.bytes?.toString("utf8") ?? null })).filter(change => change.path === "metadata.json"));
+    const expanded = await host.expandMetadata(changes.filter(change => change.path === "metadata.json")
+      .map(change => ({ path: change.path, before: change.expected?.toString("utf8") ?? null, after: change.bytes?.toString("utf8") ?? null })));
     changes = [...changes.filter(change => change.path !== "metadata.json"), ...expanded.map(change => ({ path: change.path, expected: change.before === null ? null : Buffer.from(change.before), bytes: change.after === null ? null : Buffer.from(change.after) }))];
     const deduplicated = new Map<string, Change>();
     for (const change of changes) { const previous = deduplicated.get(change.path); if (previous && (previous.bytes?.toString("base64") ?? null) !== (change.bytes?.toString("base64") ?? null)) throw new VaultError(409, "Competing database changes in one sync batch; original files preserved"); deduplicated.set(change.path, change); }
@@ -154,11 +164,43 @@ export function createVaultSyncStore(host: Host) {
   }
   const pageItem = (stored: StoredPage): SyncItem => ({ kind: "page", key: `page:${stored.page.id}`,
     value: { file: path.basename(stored.filePath), source: stored.source, metadata: { ...host.portableMetadata(stored.page.id, stored.metadata), id: stored.page.id } } });
+  const metadataItem = (group: string, id: string, record: unknown): SyncItem => ({
+    kind: "metadata", key: `metadata:${group}/${encodeURIComponent(id)}`, value: { data: resourceData(group, record) },
+  });
+
+  async function pageStatusLocked(id: string, state: SyncState | null, conflicts: Set<string>): Promise<PageSyncStatus | undefined> {
+    let entry;
+    try { entry = await host.navigationEntry(id); }
+    catch (error) { if (error instanceof VaultError && error.status === 404) return; throw error; }
+    const { stored, index } = entry, page = stored.page;
+    const items = page.databaseProxy ? [] : [pageItem(stored)];
+    const resources = object(index.databases) ? index.databases : {};
+    const sources = object(index.dataSources) ? index.dataSources : {};
+    const owner = page.databaseId ?? (page.dataSourceId && sources[page.dataSourceId]?.ownerDatabaseId);
+    const document = owner && host.databaseDocument(owner);
+    if (document) items.push(metadataItem("databaseFiles", document.id, document));
+    else if (page.databaseId && resources[page.databaseId]) {
+      const db = resources[page.databaseId];
+      items.push(metadataItem("databases", page.databaseId, db));
+      for (const id of db.ownedDataSourceIds ?? db.dataSourceIds ?? []) {
+        if (sources[id]?.ownerDatabaseId === page.databaseId) items.push(metadataItem("dataSources", id, sources[id]));
+      }
+      for (const id of db.viewIds ?? []) {
+        if (object(index.views) && index.views[id]) items.push(metadataItem("views", id, index.views[id]));
+      }
+    }
+    const conflicted = items.some(item => conflicts.has(item.key));
+    const confirmed = state && items.length > 0 && items.every(item => {
+      const base = state.bases[item.key];
+      return base && !state.conflicts[item.key] && !state.pending?.mutations.some(mutation => mutation.item.key === item.key) && sameItem(item, base.item);
+    });
+    return { id: page.id, revision: page.revision, state: conflicted ? "conflict" : confirmed ? "synced" : "pending" };
+  }
 
   async function listLocked(): Promise<SyncItem[]> {
     const pages = await host.scan(), index = await host.readMetadata();
     const items = [...pages.values()].filter(page => !page.page.databaseProxy).map(pageItem);
-    for (const document of await host.databaseDocuments()) items.push({ kind: "metadata", key: "metadata:databaseFiles/" + encodeURIComponent(document.id), value: { data: document } });
+    for (const document of await host.databaseDocuments()) items.push(metadataItem("databaseFiles", document.id, document));
     for (const [key, value] of Object.entries(index)) {
       if (key === "version" || key === "pages") continue;
       if (resourceGroups.includes(key) && object(value)) {
@@ -166,8 +208,7 @@ export function createVaultSyncStore(host: Host) {
           if (key === "databases" && object(record) && record.storage === "file" || key === "dataSources" && object(record) && (record.unavailable || object(index.databases) && index.databases[record.ownerDatabaseId]?.storage === "file") || key === "views" && object(record) && object(index.databases) && index.databases[record.databaseId]?.storage === "file") continue;
           // Database API revisions are derived locally from JSON bytes, whose order JSONB may change.
           // Their semantic resource data is the portable input; each device computes its own CAS token.
-          const data = resourceData(key, record);
-          items.push({ kind: "metadata", key: `metadata:${key}/${encodeURIComponent(id)}`, value: { data } });
+          items.push(metadataItem(key, id, record));
         }
       } else items.push({ kind: "metadata", key: `metadata:extra/${encodeURIComponent(key)}`, value: { data: value } });
     }
@@ -175,15 +216,21 @@ export function createVaultSyncStore(host: Host) {
       let entries;
       try { entries = await fs.readdir(folder, { withFileTypes: true }); }
       catch (error) { if ((error as StorageError).code === "ENOENT") return; throw error; }
+      const filesToHash: string[] = [];
       for (const entry of entries) {
         if (entry.isSymbolicLink()) throw new VaultError(422, "Sync cannot follow symbolic links");
         const relative = prefix + entry.name, file = path.join(folder, entry.name);
         if (entry.isDirectory() && assets) await visit(file, `${relative}/`, true);
         else if (entry.isFile() && (assets || /\.ya?ml$/.test(entry.name))) {
+          if (assets && fs.hashFiles) { filesToHash.push(relative); continue; }
           const bytes = (await readBytes(file))!;
           items.push(assets ? { kind: "asset", key: `asset:${relative}`, value: { hash: hashBytes(bytes), size: bytes.length } }
             : { kind: "person", key: `person:${entry.name}`, value: { source: bytes.toString("utf8") } });
         }
+      }
+      if (filesToHash.length) {
+        const digests = await fs.hashFiles!(filesToHash.map(name => path.join(root, name)));
+        for (const [i, value] of digests.entries()) items.push({ kind: "asset", key: `asset:${filesToHash[i]}`, value });
       }
     }
     await visit(path.join(root, "people"), "", false); await visit(path.join(root, "assets"), "assets/", true);
@@ -227,11 +274,13 @@ export function createVaultSyncStore(host: Host) {
       if (value && (!/^[a-f0-9]{64}$/.test(value.hash) || !Number.isSafeInteger(value.size) || value.size < 0 || value.size > 64 * 1024 * 1024)) throw new VaultError(422, "Invalid attachment descriptor");
     }
   }
-  async function readItemLocked(item: SyncItem, scanned?: Map<string, StoredPage>, metadata?: Index): Promise<SyncItem> {
+  function assetItem(item: SyncItem, bytes: Buffer | null): SyncItem {
+    return { ...item, value: bytes === null ? null : { hash: hashBytes(bytes), size: bytes.length } };
+  }
+  async function readPreparedItem(item: SyncItem, scanned?: Map<string, StoredPage>, metadata?: Index): Promise<SyncItem> {
     validate(item);
     const name = item.key.slice(item.kind.length + 1);
     if (item.kind === "page") { const page = (scanned ?? await host.scan()).get(name); return page && !page.page.databaseProxy ? pageItem(page) : absent(item); }
-    if (!scanned) await host.scan(); // Also recover an interrupted ordinary Markdown/metadata save before reading a resource.
     if (item.kind === "metadata") {
       const index = metadata ?? await host.readMetadata(), slash = name.indexOf("/"), group = name.slice(0, slash), key = decodeURIComponent(name.slice(slash + 1));
       if (group === "databaseFiles") { const document = (await host.databaseDocuments()).find(document => document.id === key); return { ...item, value: document ? { data: document } : null }; }
@@ -240,13 +289,28 @@ export function createVaultSyncStore(host: Host) {
       return { ...item, value: target && own(target, key) ? { data: resourceData(group, (target as Record<string, unknown>)[key]) } : null };
     }
     const bytes = await readBytes(allowedFile(item.kind === "person" ? `people/${name}` : name));
-    return { ...item, value: bytes === null ? null : item.kind === "person" ? { source: bytes.toString("utf8") } : { hash: hashBytes(bytes), size: bytes.length } };
+    return item.kind === "asset" ? assetItem(item, bytes) : { ...item, value: bytes === null ? null : { source: bytes.toString("utf8") } };
+  }
+  async function readItemLocked(item: SyncItem) {
+    if (item.kind !== "page") await host.prepareRead();
+    return readPreparedItem(item);
   }
   async function applyLocked(item: SyncItem, expected: string, blob?: Uint8Array, batch?: WriteBatch) {
     validate(item);
+    if (item.kind === "asset") {
+      // Recover interrupted vault writes under the same lock, then compare the actual attachment bytes.
+      await host.prepareRead();
+      const relative = item.key.slice(6), previous = await readBytes(allowedFile(relative));
+      const existing = assetItem(item, previous);
+      if (itemRevision(existing) !== expected) return false;
+      if (item.value && (!blob || blob.byteLength !== item.value.size || hashBytes(blob) !== item.value.hash))
+        throw new VaultError(422, "Attachment content does not match its checksum");
+      await commit([{ path: relative, bytes: item.value ? Buffer.from(blob!) : null, expected: previous }], { before: existing, after: item });
+      return true;
+    }
     // Reuse one recovered scan inside this serialized write. No snapshot survives the vault lock.
     const pages = batch?.pages ?? await host.scan();
-    const existing = await readItemLocked(item, pages, batch?.index);
+    const existing = await readPreparedItem(item, pages, batch?.index);
     if (itemRevision(existing) !== expected) return false;
     const name = item.key.slice(item.kind.length + 1), value = item.value;
     const changes: Change[] = [];
@@ -302,12 +366,6 @@ export function createVaultSyncStore(host: Host) {
       if (value) Object.defineProperty(target, key, { value: value.data, writable: true, enumerable: true, configurable: true }); else delete target[key];
       if (!batch) changes.push({ path: "metadata.json", bytes: Buffer.from(JSON.stringify(index, null, 2) + "\n"), expected: metadataBefore });
     } else if (item.kind === "person") changes.push({ path: `people/${name}`, bytes: value ? Buffer.from(value.source) : null, expected: existing.value ? Buffer.from(existing.value.source) : null });
-    else {
-      if (value && (!blob || blob.byteLength !== value.size || hashBytes(blob) !== value.hash)) throw new VaultError(422, "Attachment content does not match its checksum");
-      const previous = await readBytes(allowedFile(name));
-      if ((previous ? hashBytes(previous) : null) !== (existing.value?.hash ?? null)) return false;
-      changes.push({ path: name, bytes: value ? Buffer.from(blob!) : null, expected: previous });
-    }
     if (batch) {
       batch.changes.push(...changes); batch.snapshots.push({ before: existing, after: item });
       if (item.kind === "page" || item.kind === "metadata") batch.metadataChanged = true;
@@ -375,11 +433,15 @@ export function createVaultSyncStore(host: Host) {
   }
   return {
     recover,
+    get contentGeneration() { return contentGeneration; },
+    pageStatus: (id: string, state: SyncState | null, conflicts: Set<string>) => host.serialize(() => pageStatusLocked(id, state, conflicts)),
     list: () => host.serialize(listLocked),
     readItem: (item: SyncItem) => host.serialize(() => readItemLocked(item)),
     readItems: (items: SyncItem[]) => host.serialize(async () => {
-      const pages = await host.scan(), index = await host.readMetadata();
-      const result: SyncItem[] = []; for (const item of items) result.push(await readItemLocked(item, pages, index)); return result;
+      const pages = items.some(item => item.kind === "page") ? await host.scan() : undefined;
+      if (!pages) await host.prepareRead();
+      const index = items.some(item => item.kind === "metadata") ? await host.readMetadata() : undefined;
+      const result: SyncItem[] = []; for (const item of items) result.push(await readPreparedItem(item, pages, index)); return result;
     }),
     apply: (item: SyncItem, expected: string, blob?: Uint8Array) => host.serialize(() => applyLocked(item, expected, blob)),
     applyBatch: (items: SyncApply[]) => host.serialize(() => applyBatchLocked(items)),
@@ -423,6 +485,7 @@ export function createVaultSyncStore(host: Host) {
       await host.atomicWrite(path.join(conflictDir, `${conflict.id}.json`), JSON.stringify(conflict), null);
     }),
     getConflict: (id: string) => host.serialize(() => getConflictLocked(id)),
+    conflictKeys: () => host.serialize(async () => (await listConflictsLocked()).map(conflict => conflict.key)),
     conflicts: () => host.serialize(async () => {
       const entries = await listConflictsLocked();
       const values: SyncConflict[] = [];

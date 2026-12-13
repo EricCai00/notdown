@@ -13,9 +13,9 @@ if (-not $InstallerPath) {
     $InstallerPath = Join-Path $projectRoot ".run/desktop-release/Notdown-Setup-$($package.version)-x64.exe"
 }
 $InstallerPath = (Resolve-Path -LiteralPath $InstallerPath).Path
+$registration = @(Get-ItemProperty 'HKCU:/Software/Microsoft/Windows/CurrentVersion/Uninstall/*' |
+    Where-Object { $_.DisplayName -match '^Notdown(?:\s|$)' })
 if (-not $AppPath) {
-    $registration = @(Get-ItemProperty 'HKCU:/Software/Microsoft/Windows/CurrentVersion/Uninstall/*' |
-        Where-Object { $_.DisplayName -match '^Notdown(?:\s|$)' })
     if ($registration.Count -gt 1) { throw 'Multiple Notdown installations found. Specify -AppPath.' }
     if ($registration.Count -eq 1 -and $registration[0].UninstallString -match '^"([^"]+\\Uninstall Notdown\.exe)"(?:\s|$)') {
         $AppPath = Join-Path (Split-Path -Parent $Matches[1]) 'Notdown.exe'
@@ -50,7 +50,13 @@ if ((Get-NotdownProcesses).Count) {
 }
 # NSIS accepts its destination as the last, unquoted /D= argument, including spaces.
 Write-Output "Installing Notdown $expectedVersion..."
-$installer = Start-Process -FilePath $InstallerPath -ArgumentList "/S /currentuser /D=$installDirectory" -WindowStyle Hidden -Wait -PassThru
+# Only an in-place upgrade should retain shortcuts pointing at the installed executable.
+$registeredHere = $registration | Where-Object {
+    $_.UninstallString -match '^"([^"]+\\Uninstall Notdown\.exe)"(?:\s|$)' -and
+        [string]::Equals((Split-Path -Parent $Matches[1]), $installDirectory, [StringComparison]::OrdinalIgnoreCase)
+}
+$updateFlag = if ($registeredHere -and (Test-Path -LiteralPath $AppPath -PathType Leaf)) { ' --updated' } else { '' }
+$installer = Start-Process -FilePath $InstallerPath -ArgumentList "/S /currentuser$updateFlag /D=$installDirectory" -WindowStyle Hidden -Wait -PassThru
 if ($installer.ExitCode -ne 0) { throw "Notdown installer failed with exit code $($installer.ExitCode)." }
 $installedVersion = ([version](Get-Item -LiteralPath $AppPath).VersionInfo.ProductVersion).ToString(3)
 if ($installedVersion -ne $expectedVersion) { throw "Expected Notdown $expectedVersion but found $installedVersion after installation." }

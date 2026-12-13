@@ -4,6 +4,8 @@
 
 **English** · [简体中文](CODE-LANGUAGES.zh-CN.md)
 
+On Android, tap **•••** beside the language name above the code, then **Code language**. Search for a language and tap its name to apply it.
+
 The language menu is divided into **Notion (87 item)** and **Custom (17 item)**. The two groups are arranged according to the display name. The search matches uniformly by display name, fence ID, and alias, retains the group title and hides unmatched groups. Keyboard arrow keys and Enter can be selected across groups. Mermaid is subsumed under Diagram and does not appear in the code language menu. Makefile already belongs to the Notion group and is highlighted using Prism Makefile, which is not repeated in Custom.
 
 The menu and word segmentation selection share the [ language registry ](../../src/editor/code-languages.ts). Old fences are not migrated by opening a menu, searching, or updating the display name; the block's label is only modified when the user explicitly selects a language. Unknown tags remain in the Current grouping.

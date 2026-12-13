@@ -48,6 +48,7 @@
 - [本地同步块的复制、联动与取消同步](features/SYNCED-BLOCKS.zh-CN.md)
 
 - [AI block 配置、上下文与生成](features/AI-BLOCKS.zh-CN.md)
+- [将本机 AI 助手连接到桌面知识库](features/AGENT-ACCESS.zh-CN.md)
 
 - [Quarto 方言、多语言 Notebook 与解释器设置](features/QUARTO.zh-CN.md)、[2026-09-25 验证记录](verification/QUARTO-2026-09-25.zh-CN.md)
 - [可执行块与 inline 统一语言选择验证](verification/EXECUTABLE-LANGUAGE-2026-09-25.zh-CN.md)

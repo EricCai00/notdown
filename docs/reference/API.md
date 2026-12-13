@@ -2,6 +2,10 @@
 
 **English** · [简体中文](API.zh-CN.md)
 
+## Local agent tools
+
+`POST /api/agent/:tool` accepts the named tool's JSON arguments and returns a structured result. The desktop bridge authenticates the running vault before sending a request. A desktop agent credential is valid only for the granted tools. The same vault instance handles editor and agent writes. See [local assistant access](../features/AGENT-ACCESS.md) for setup, tool names and revision behavior.
+
 ## Browser knowledge base management
 
 `GET /api/pages/:id?active=true` opens a currently visible page and returns 404 for missing pages or pages hidden by Trash. Status advertises this read path with `capabilities.pageNavigation: 1`. Indexed ordinary pages read their own current bytes and their ancestors using one metadata projection, under the normal vault queue and recovery checks. Database membership, aliases, external renames and uncertain mappings fall back to the full scanner. This endpoint does not refresh unrelated pages; the desktop/browser refreshes its overview separately and never uses that background result to replace the current editor's body or revision. Default `GET /api/pages/:id` remains unchanged for history and explicit Trash previews. Both responses use `Cache-Control: no-store`; writes still perform complete validation and require `baseRevision`.
@@ -25,6 +29,8 @@ Each returned URL is `/v/<SHA-256 of canonical directory>/`. The same API and at
 ## Device sync
 
 `GET /api/sync/status` returns connection status, last sync time and conflict count, without session tokens. `GET /api/sync/vaults` lists the signed-in account's cloud notebooks. `GET /api/sync/conflicts` returns the shared base, local and remote snapshots for review.
+
+Call `GET /api/sync/status` with `?pageId=<id>` to check a saved page in the connected notebook. When sync is enabled and idle, the optional `page` field gives its `id`, local `revision` and `state` (`pending`, `synced` or `conflict`). The check compares local resources with acknowledgements already stored on this device.
 
 `GET /api/sync/progress` returns the current process's `{ running, progress?, error? }` without reading vault files or contacting the cloud. Progress includes upload/download/conflict counts, phase, optional batch and phase resource counts, current resource, optional attachment byte counts, and start/update timestamps. Phase totals describe the current step, not the whole notebook; they may be unknown. The last snapshot remains available after completion or failure and resets on the next run (or disconnect). Progress is observational and does not replace durable sync state.
 
@@ -135,6 +141,7 @@ Markdown Lab uses `GET /api/markdown/capabilities` to report installed Pandoc re
 | `POST /api/assets`                | `{name,contentType,data}` (`data` is standard base64)   | 201 `{path,name,contentType}`                                |
 | `GET /api/assets/info?path=assets/...` | — | `{path,name,size}`; one file only, nullable original name/size, no page/reference scan |
 | `GET /api/assets`                 | —                                                    | `{assets,warnings}`; local files and referenced missing paths |
+| `GET /api/assets?references=false` | — | `{assets,warnings,referencesPending:true}`; file inventory without reading page bodies; reference counts and missing-reference entries are pending |
 
 Attachment entries contain `path`, `name`, `originalName` (null for unregistered legacy files), `contentType`, `kind`, `size` (nullable), `addedAt`, `modifiedAt`, `missing`, and `references`. Each reference identifies a saved page with `pageId`, `title`, `trashed` and `locations`. Current Markdown, page properties, covers, icons and database record file properties are inspected; history and unsaved drafts are not counted. Warnings identify sources that could not be fully inspected. Zero references does not establish that a file is safe to delete.
 
@@ -163,6 +170,7 @@ System recycling requires a revision map covering the exact current subtree, a t
 | `PUT /api/databases/:id` | `{title?,icon?,cover?,coverPosition?,baseRevision,hostRevision?}` | Updated `DatabaseSnapshot`; requires at least one presentation field |
 | `PUT /api/databases/:id/icon` | `{icon,baseRevision,hostRevision?}` | Updated `DatabaseSnapshot`; icon-only alias |
 | `GET /api/data-sources/:id` | — | `DatabaseDataSource` |
+| `GET /api/data-sources/schemas` | — | Active owned `DatabaseDataSource[]`, deduplicated across linked databases; one disk scan, `Cache-Control: no-store` |
 | `PUT /api/data-sources/:id` | `{baseRevision,title?,properties?}` | Updated `DatabaseDataSource` |
 | `GET /api/data-sources?includeTrashed=true` | — | Source summaries including recoverable sources, with owner revision and `trashed`; default listing excludes trashed sources |
 | `POST /api/data-sources/:id/move` | `{baseRevision,databaseRevision,targetDatabaseId,targetRevision}` | Original owner's updated `DatabaseSnapshot`; transfers the same source to an active ordinary database, updates record parents and linked owner references in one CAS transaction, preserving Markdown bytes |

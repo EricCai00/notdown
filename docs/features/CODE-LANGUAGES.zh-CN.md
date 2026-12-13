@@ -2,6 +2,8 @@
 
 [English](CODE-LANGUAGES.md) · **简体中文**
 
+安卓端点代码上方语言名称旁的 **•••**，选择 **Code language**。搜索语言并点选即可应用。
+
 语言菜单分为 **Notion（87 项）** 和 **Custom（17 项）**，两个分组分别按显示名排列。搜索按显示名、围栏 ID、别名统一匹配，保留分组标题并隐藏无匹配的分组。键盘方向键和 Enter 可跨分组选择。Mermaid 归入 Diagram，不出现在代码语言菜单。Makefile 已属于 Notion 分组，使用 Prism Makefile 高亮，不在 Custom 重复。
 
 菜单与分词选择共用 [语言注册表](../../src/editor/code-languages.ts)。旧围栏不会因打开菜单、搜索或更新显示名而迁移；只有用户明确选择语言时才修改该块的标签。未知标签保留在 Current 分组。

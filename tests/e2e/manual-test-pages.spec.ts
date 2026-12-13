@@ -5,10 +5,10 @@ import { readFile } from 'node:fs/promises';
 
 let installed: { pages: { key:string; id:string; title:string }[] };
 const keys = [
-  ...['typora','obsidian','notion-markdown','notdown','commonmark','gfm','markdown','commonmark_x','markdown_strict','markdown_phpextra','markdown_mmd','markdown_github'].map(id => 'dialect-' + id),
+  ...['notdown','notion-markdown','obsidian','typora','markdown','commonmark_x','gfm','commonmark','markdown_strict','markdown_phpextra','markdown_mmd','markdown_github','rmarkdown','quarto'].map(id => 'dialect-' + id),
   ...['blocks','inline','lexical','product','mmd','math','notion'].map(id => 'extensions-' + id),
-  ...['display_math','hard_line_breaks','ignore_line_breaks','east_asian_line_breaks','wikilinks_title_before_pipe','literate_haskell','pandoc_title_block'].map(id => 'extension-' + id),
-  'extensions-tools','objects-local','outside',
+  ...['symbol_replacements','display_math','hard_line_breaks','ignore_line_breaks','east_asian_line_breaks','wikilinks_title_before_pipe','literate_haskell','pandoc_title_block'].map(id => 'extension-' + id),
+  'extensions-tools','objects-local','notion-v2','outside',
 ];
 test.beforeAll(async () => {
   test.setTimeout(90000);

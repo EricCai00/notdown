@@ -23,9 +23,10 @@ Notdown 是一款将块编辑与 Markdown 文件结合的本地笔记应用。�
 
 - **自由切换写作方式。** 桌面和浏览器工作区支持中英文界面与标签页；提供页面、源码、分屏三种视图、斜杠命令、行内格式、块选择与拖动。
 - **连接与整理笔记。** 子页面、搜索、收藏、反向链接、大纲、思维导图和页面关系图。
+- **连接本机 AI 助手。** 可让 Codex 或其他 [MCP 客户端](docs/features/AGENT-ACCESS.zh-CN.md)读取或编辑指定的桌面知识库。
 - **丰富的内容表达。** 图片与音视频、表格、提示块、公式、Mermaid 图表、脚注与引文，可选择不同 Markdown 方言。通过[附件库](docs/features/MEDIA-AND-EMBEDS.zh-CN.md)浏览和复用本地文件。
 - **管理结构化信息。** 桌面和 Android 的整页与内嵌数据库提供十一种布局和带类型的属性。Wiki 结合可编辑首页与页面集合视图，每页仍是 Markdown 文件。
-- **带入已有笔记。** 预览并导入 Markdown 文件夹，或将 Notion 页面和数据库导入为本地副本。
+- **带入已有笔记。** 将 Markdown 文件夹、Notability 手写笔记或 Notion 页面和数据库导入为本地副本。
 - **掌握自己的文件。** 正文使用本地 Markdown，保存时校验版本，保留可恢复的历史与冲突副本；桌面端可选本地 Git 历史。
 
 配置相应服务或运行环境后，还可以使用 [AI 块](docs/features/AI-BLOCKS.zh-CN.md)、[会议笔记](docs/features/MEETING-NOTES.zh-CN.md)和[可执行笔记本](docs/features/QUARTO.zh-CN.md)，进行内容生成、转写与计算。
@@ -68,7 +69,7 @@ Android 初版连接电脑已有的云端知识库，并可复用已保存的登
 
 ### 导入已有笔记
 
-打开侧栏 **Import**，选择 **Import Markdown folder** 或 **Import from Notion API**，检查预览后点击 **Import copies**。导入保留原件；Notion 导入为单向复制，需要有权读取目标内容的 Notion integration。
+打开侧栏 **Import**，选择 **Import Markdown folder** 、**Import Notability notes** 或 **Import from Notion API**，检查所选内容后点击 **Import copies**。导入保留原件；Notion 导入为单向复制，需要有权读取目标内容的 Notion integration。
 
 ## 你的文件
 

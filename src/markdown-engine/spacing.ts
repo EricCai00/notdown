@@ -1,13 +1,25 @@
 import type { Node } from "prosemirror-model";
 import { editorSchema as schema } from "../document/editor-schema.js";
 import { editorFingerprint } from "../document/editor-markdown.js";
+import { documentHeaderEnd } from "../features/metadata/document-metadata";
 
 /** Project uncovered blank source lines as editable paragraphs, each owning its bytes. */
-export function editableBlankParagraphs(doc: Node): Node {
+export function editableBlankParagraphs(doc: Node, leadingOnly = false): Node {
   const source: string = doc.attrs.source;
+  let bodyStart = 0;
+  if (leadingOnly) {
+    const first = doc.firstChild;
+    if (first?.attrs.metadataForm) bodyStart = first.attrs.sourceEnd;
+    else if (/^\uFEFF?(?:---[ \t]*\r?\n|%\s)/.test(source)) {
+      try { bodyStart = documentHeaderEnd(source); } catch { return doc; }
+    }
+    if (!/^(?:[ \t]*(?:\r\n|\n|\r(?!\n))){2}/.test(source.slice(bodyStart))) return doc;
+  }
   const gaps: string[] = [...doc.attrs.sourceGaps];
   const nodes: Node[] = [];
   let end = 0;
+  let inBody = false;
+  let added = false;
   const blanks = (finish: number, trailing = false) => {
     const gap = source.slice(end, finish);
     if (!/^[ \t\r\n]*$/.test(gap)) return;
@@ -41,6 +53,7 @@ export function editableBlankParagraphs(doc: Node): Node {
           sourceFingerprint: editorFingerprint(paragraph),
         }),
       );
+      added = true;
       end = stop;
     }
   };
@@ -49,12 +62,14 @@ export function editableBlankParagraphs(doc: Node): Node {
       nodes.push(node);
       return;
     }
-    blanks(node.attrs.sourceStart);
+    if (!leadingOnly || !inBody && node.attrs.sourceStart >= bodyStart) blanks(node.attrs.sourceStart);
+    if (node.attrs.sourceStart >= bodyStart) inBody = true;
     gaps[node.attrs.sourceKey] = source.slice(end, node.attrs.sourceStart);
     nodes.push(node);
     end = node.attrs.sourceEnd;
   });
-  blanks(source.length, true);
+  if (!leadingOnly || !inBody) blanks(source.length, true);
+  if (leadingOnly && !added) return doc;
   const next = doc.type.create(
     {
       ...doc.attrs,

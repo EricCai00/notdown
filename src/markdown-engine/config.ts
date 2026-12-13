@@ -499,7 +499,7 @@ export function commandEnabled(config: SyntaxConfig, command: string) {
   if (command === "image_block") return false;
   if (command === "html_embed") return usesNotionSyntax(config) && enabled(config, "notion_media");
   if (command === "link") return config.variant === "notdown" && enabled(config, "notion_pages");
-  if (["audio", "video", "pdf"].includes(command)) return enabled(config, "notion_media");
+  if (["audio", "video", "pdf", "handwriting"].includes(command)) return enabled(config, "notion_media");
   if (command === "embed") return enabled(config, "notion_web_embed") || (!usesNotionSyntax(config) && enabled(config, "html_embed"));
   if (/^heading[1-6]$/.test(command)) return config.variant !== "notion-markdown" || Number(command.slice(-1)) <= 4;
   if (command === "backtick_code") return !markdownFamily(config) || enabled(config, "backtick_code_blocks");

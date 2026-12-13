@@ -5,6 +5,7 @@ import { closeHistory } from "prosemirror-history";
 import { Bookmark, Pencil, RefreshCw, createElement } from "lucide";
 import { bookmarkUrl, type BookmarkMetadata } from "./bookmark";
 import { openBlockProperties } from "../../editor/block-properties";
+import { collapseTouchToolbar } from "../../editor/touch-block-toolbar";
 import { api } from "../../shared/types";
 import "./bookmark.css";
 
@@ -91,7 +92,9 @@ export class BookmarkView implements NodeView {
       const properties = el("button", "pm-bookmark-action", "Properties");
       properties.type = "button";
       properties.onclick = () => { const pos = this.getPos(); if (pos !== undefined) openBlockProperties(this.view, pos); };
-      actions.append(properties); this.dom.append(actions);
+      actions.append(properties);
+      collapseTouchToolbar(this.view, actions, "Bookmark actions");
+      this.dom.append(actions);
     }
     if (this.loading || this.message) {
       const status = el("output", "pm-bookmark-status", this.loading ? "Loading bookmark…" : this.message);

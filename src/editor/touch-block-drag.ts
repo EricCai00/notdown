@@ -3,7 +3,19 @@ import type { EditorView } from "prosemirror-view";
 import { closeHistory } from "prosemirror-history";
 import { moveEditorBlock, type EditorBlock } from "./editor-blocks";
 
-/** Long press owns the gesture only after the hold threshold. Early movement scrolls. */
+function hitsRenderedText(element: Element, x: number, y: number): boolean {
+  const text = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+  const range = document.createRange();
+  for (let node = text.nextNode(); node; node = text.nextNode()) {
+    range.selectNodeContents(node);
+    for (const rect of range.getClientRects()) {
+      if (x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom) return true;
+    }
+  }
+  return false;
+}
+
+/** A hold on block whitespace can become a drag. Short taps and swipes stay native. */
 export function installTouchBlockDrag(view: EditorView, options: {
   allowed: () => boolean;
   flush: () => void;
@@ -22,6 +34,10 @@ export function installTouchBlockDrag(view: EditorView, options: {
   let target: { block: EditorBlock; placement: "before" | "after" } | undefined;
   const cancel = () => {
     clearTimeout(hold); cancelAnimationFrame(frame);
+    if (gesture) {
+      root.contentEditable = String(view.editable);
+      root.classList.remove("pm-touch-block-hold");
+    }
     gesture = undefined; target = undefined;
     root.classList.remove("pm-touch-dragging"); marker.hidden = outline.hidden = preview.hidden = true;
   };
@@ -63,8 +79,20 @@ export function installTouchBlockDrag(view: EditorView, options: {
     }
     frame = requestAnimationFrame(tick);
   };
+  const activate = () => {
+    if (!gesture || gesture.active) return;
+    if (!current()) { cancel(); return; }
+    clearTimeout(hold);
+    gesture.active = true; outline.hidden = false;
+    root.classList.add("pm-touch-dragging");
+    window.getSelection()?.removeAllRanges();
+    preview.textContent = gesture.block.node.textContent.slice(0, 80) || "Move block"; preview.hidden = false;
+    status.textContent = "Moving block. Drag to a new position and release.";
+    locate(); tick();
+  };
   const start = (event: TouchEvent) => {
     if (event.touches.length !== 1) { cancel(); return; }
+    suppressClickUntil = 0;
     if (!options.allowed() || !view.editable || view.composing || !(event.target instanceof Element)) return;
     // Embedded controls and independently editable widgets retain their own gestures.
     if (event.target.closest("button, input, textarea, select, a, audio, video, iframe, .cm-editor, .database-workspace")) return;
@@ -72,19 +100,19 @@ export function installTouchBlockDrag(view: EditorView, options: {
     const touch = event.touches[0], block = options.candidate(touch.clientX, touch.clientY);
     const element = block && view.nodeDOM(block.pos);
     if (!block || !(element instanceof HTMLElement)) return;
+    const rect = element.getBoundingClientRect();
+    if (touch.clientX < rect.left || touch.clientX > rect.right || touch.clientY < rect.top || touch.clientY > rect.bottom) return;
+    if (hitsRenderedText(element.contains(event.target) ? event.target : element, touch.clientX, touch.clientY)) return;
     cancel();
     let scroll = root.parentElement;
     while (scroll && !/(auto|scroll)/.test(getComputedStyle(scroll).overflowY)) scroll = scroll.parentElement;
     gesture = { id: touch.identifier, x: touch.clientX, y: touch.clientY, startX: touch.clientX, startY: touch.clientY, block, doc: view.state.doc, active: false, element, scroll };
-    hold = setTimeout(() => {
-      if (!current() || !gesture) { cancel(); return; }
-      gesture.active = true; outline.hidden = false;
-      root.classList.add("pm-touch-dragging");
-      window.getSelection()?.removeAllRanges();
-      preview.textContent = block.node.textContent.slice(0, 80) || "Move block"; preview.hidden = false;
-      status.textContent = "Moving block. Drag to a new position and release.";
-      locate(); tick();
-    }, 450);
+    // Android can focus contenteditable and request the IME before it sends
+    // contextmenu. Guard the blank press from touchstart, without cancelling
+    // native scrolling. A short touchend restores editing before the native tap.
+    root.classList.add("pm-touch-block-hold");
+    root.contentEditable = "false";
+    hold = setTimeout(activate, 450);
   };
   const move = (event: TouchEvent) => {
     if (!gesture) return;
@@ -112,20 +140,24 @@ export function installTouchBlockDrag(view: EditorView, options: {
     } else cancel();
   };
   const scroll = () => { if (gesture && !gesture.active) cancel(); };
-  const context = (event: Event) => { if (gesture && options.allowed()) event.preventDefault(); };
+  const context = (event: Event) => {
+    if (!gesture) return;
+    event.preventDefault(); event.stopImmediatePropagation();
+    activate();
+  };
   const click = (event: Event) => { if (performance.now() < suppressClickUntil) { event.preventDefault(); event.stopImmediatePropagation(); } };
   const hidden = () => { if (document.hidden) cancel(); };
   const multitouch = (event: TouchEvent) => { if (gesture && event.touches.length !== 1) cancel(); };
   const abort = new AbortController(), signal = abort.signal;
-  root.addEventListener("touchstart", start, { passive: true, signal });
+  root.addEventListener("touchstart", start, { passive: true, capture: true, signal });
   root.addEventListener("touchmove", move, { passive: false, capture: true, signal });
   root.addEventListener("touchend", end, { passive: false, capture: true, signal });
   root.addEventListener("touchcancel", cancel, { signal });
-  root.addEventListener("contextmenu", context, { signal });
+  root.addEventListener("contextmenu", context, { capture: true, signal });
   root.addEventListener("click", click, { capture: true, signal });
   document.addEventListener("scroll", scroll, { capture: true, signal });
   document.addEventListener("touchstart", multitouch, { passive: true, capture: true, signal });
   document.addEventListener("visibilitychange", hidden, { signal });
   window.addEventListener("blur", cancel, { signal });
-  return () => { cancel(); abort.abort(); marker.remove(); preview.remove(); status.remove(); };
+  return () => { cancel(); abort.abort(); marker.remove(); outline.remove(); preview.remove(); status.remove(); };
 }

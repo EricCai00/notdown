@@ -348,6 +348,7 @@ const sampleAliases: Record<string, string> = {
   "block.pdf": "media:pdf", "block.file": "media:file",
 };
 const specificSamples: Record<string, Partial<CatalogEntry>> = {
+  "block.handwriting": { sample: '<file src="assets/sample.note">Sample handwriting</file>', variant: "notdown" },
   "block.folder": { sample: '<folder url="https://www.notion.so/example">Folder</folder>', variant: "notion-markdown" },
   "block.database": { sample: '<database data-source-url="collection://example" inline="true" wiki="false">Database</database>', variant: "notion-markdown" },
   "inline.mention_agent": { sample: '<mention-agent url="agent://example">Agent</mention-agent>', variant: "notion-markdown" },

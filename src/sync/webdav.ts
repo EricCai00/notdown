@@ -3,6 +3,7 @@ import { gzipSync, Gunzip } from "fflate";
 import { hashBytes, randomUUID } from "../vault/crypto";
 import { canonical, validateRemote, validateItem, type SyncBatch, type SyncPushResult, type SyncRemote, type RemoteItem } from "./protocol";
 import { webDavFolders } from "./webdav-discovery";
+import { webDavInventory, type DavInventory } from "./webdav-inventory";
 
 export const nutstoreUrl = "https://dav.jianguoyun.com/dav/";
 export type DavQuota = { startedAt: number; requests: number; blockedUntil?: number };
@@ -19,7 +20,10 @@ type Options = { now?: () => number; requestLimit?: number };
 const digest = /^[a-f0-9]{64}$/;
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const windowMs = 30 * 60 * 1000;
-const requestLimit = 240;
+// Nutstore applies its quota across the account, including other devices and apps.
+function localRequestLimit(url: string) {
+  return new URL(url).origin === "https://dav.jianguoyun.com" ? Infinity : 240;
+}
 const maxJsonBytes = 16 * 1024 * 1024;
 const chunkSize = 1024 * 1024;
 const own = (value: object, key: string) => Object.prototype.hasOwnProperty.call(value, key);
@@ -31,7 +35,7 @@ export class WebDavError extends Error {
 export function webDavRetryAt(connection: WebDavConnection, timestamp = Date.now()) {
   const quota = connection.quota;
   if (!quota) return undefined;
-  const windowEnd = quota.requests >= requestLimit && timestamp >= quota.startedAt ? quota.startedAt + windowMs : 0;
+  const windowEnd = quota.requests >= localRequestLimit(connection.url) && timestamp >= quota.startedAt ? quota.startedAt + windowMs : 0;
   const retryAt = Math.max(quota.blockedUntil ?? 0, windowEnd);
   return retryAt > timestamp ? retryAt : undefined;
 }
@@ -60,11 +64,13 @@ export function createWebDavClient(connection: WebDavConnection, save: (value: W
   const authorization = `Basic ${Buffer.from(`${connection.username}:${connection.password}`).toString("base64")}`;
   const root = connection.folder.split("/").map(encodeURIComponent).join("/") + "/";
   const folders = new Set<string>(), cachedObjects = new Map<string, any>();
+  const inventories = new Map<string, DavInventory | undefined>();
+  let attachmentCount = 0;
   let cachedHead: { value: Head; etag: string } | undefined;
   let cachedIndex: { hash: string | null; value: Index } | undefined;
-  const limit = options.requestLimit ?? requestLimit;
+  const limit = options.requestLimit ?? localRequestLimit(address.url);
 
-  async function request(relative: string, method = "GET", body?: Uint8Array | string, headers: Record<string, string> = {}) {
+  async function request(relative: string, method = "GET", body?: Uint8Array | string, headers: Record<string, string> = {}, optionalListing = false) {
     const timestamp = now();
     let quota = connection.quota;
     if (quota?.blockedUntil && quota.blockedUntil > timestamp) throw new WebDavError("WebDAV is cooling down after a request limit. Local changes remain saved.", 429, quota.blockedUntil);
@@ -81,15 +87,17 @@ export function createWebDavClient(connection: WebDavConnection, save: (value: W
     try { response = await fetcher(target.href, { method, headers: { Authorization: authorization, "Cache-Control": "no-cache", ...headers },
       body: body === undefined ? undefined : typeof body === "string" ? body : Uint8Array.from(body), redirect: "error", signal: AbortSignal.timeout(45000) }); }
     catch { throw new WebDavError("Cannot reach WebDAV. Check the server address and network; local changes remain saved. Android uses native requests; browser preview additionally requires server CORS support."); }
-    if (response.status === 401 || response.status === 403) {
-      connection.needsSignIn = true; await save(connection);
-      throw new WebDavError("WebDAV authentication or permission failed. Use a third-party application password and check folder permissions.", response.status);
-    }
-    if (response.status === 429 || response.status === 503) {
-      const retry = response.headers.get("retry-after"), seconds = retry && /^\d+$/.test(retry) ? Number(retry) * 1000 : 0;
-      const retryAt = Math.min(timestamp + 86400000, Math.max(timestamp + 60000, seconds ? timestamp + seconds : retry ? Date.parse(retry) || timestamp + windowMs : timestamp + windowMs));
+    const retry = response.headers.get("retry-after")?.trim();
+    if (response.status === 429 || response.status === 503 || (response.status === 403 && retry)) {
+      const received = now();
+      const deadline = retry && /^\d+$/.test(retry) ? received + Number(retry) * 1000 : Date.parse(retry ?? "");
+      const retryAt = Math.max(received + 60000, Number.isSafeInteger(deadline) && deadline <= 8.64e15 ? deadline : received + windowMs);
       connection.quota.blockedUntil = retryAt; await save(connection);
       throw new WebDavError("The WebDAV service requested a pause. Local changes are preserved and automatic sync will wait.", response.status, retryAt);
+    }
+    if (response.status === 401 || (response.status === 403 && !optionalListing)) {
+      connection.needsSignIn = true; await save(connection);
+      throw new WebDavError("WebDAV authentication or permission failed. Use a third-party application password and check folder permissions.", response.status);
     }
     if (response.status >= 300 && response.status < 400) throw new WebDavError("WebDAV redirects are not followed. Use the final HTTPS server address.", response.status);
     return response;
@@ -139,18 +147,63 @@ export function createWebDavClient(connection: WebDavConnection, save: (value: W
     cachedHead = { value, etag }; return cachedHead;
   }
   function objectPath(hash: string) { if (!digest.test(hash)) throw new Error("Invalid WebDAV content hash"); return `${root}objects/${hash.slice(0, 2)}/${hash}`; }
-  async function putObject(data: Uint8Array) {
-    const hash = hashBytes(data), relative = objectPath(hash);
-    await makeDirectory(`${root}objects/`); await makeDirectory(`${root}objects/${hash.slice(0, 2)}/`);
-    const found = await request(relative, "HEAD");
-    if (found.status === 200) {
-      if (Number(found.headers.get("content-length")) !== data.length) throw new WebDavError("An existing WebDAV object has an unexpected size. Its content was preserved.");
+  const objectsFolder = root + "objects/";
+  const blobsFolder = root + "blobs/";
+  async function inventory(folder: string) {
+    if (inventories.has(folder)) return inventories.get(folder);
+    let entries: DavInventory | undefined;
+    const parent = inventories.get(objectsFolder);
+    const shard = folder.startsWith(objectsFolder) && folder !== objectsFolder;
+    if (shard && inventories.has(objectsFolder) && !parent) return undefined;
+    if (shard && parent && !folders.has(folder) && !parent.has(folder.slice(objectsFolder.length, -1))) {
+      entries = new Map();
+    } else {
+      const response = await request(folder, "PROPFIND", '<d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>',
+        { Depth: "1", "Content-Type": "application/xml" }, true);
+      if (response.status === 404) entries = new Map();
+      else if (response.status === 207 && !response.headers.has("Content-Range") && !response.headers.has("Link")) {
+        try { entries = webDavInventory(new TextDecoder().decode(await bytes(response, 1024 * 1024)), new URL(folder, address.url)); }
+        catch { await response.body?.cancel().catch(() => {}); }
+        if (entries) {
+          folders.add(folder);
+          if (folder === objectsFolder) for (const [name, file] of entries) {
+            if (file === "collection" && /^[a-f0-9]{2}$/.test(name)) folders.add(folder + name + "/");
+          }
+        }
+      } // A server can support point lookups but reject directory enumeration.
+    }
+    inventories.set(folder, entries);
+    return entries;
+  }
+  async function existingFile(folder: string, name: string, bulk: boolean, ensureDirectory: boolean) {
+    const entries = bulk ? await inventory(folder) : undefined;
+    if (ensureDirectory) await makeDirectory(folder);
+    if (entries) {
+      const file = entries.get(name);
+      if (file === "collection") throw new WebDavError("A WebDAV collection occupies an expected file path.");
+      return file ? { length: null } : undefined;
+    }
+    const response = await request(folder + name, "HEAD");
+    if (response.status === 404) return undefined;
+    success(response, [200]);
+    const length = response.headers.get("content-length");
+    return { length: length === null ? null : Number(length) };
+  }
+  async function putObject(data: Uint8Array, bulk = false) {
+    const hash = hashBytes(data), relative = objectPath(hash), folder = relative.slice(0, -hash.length);
+    await makeDirectory(objectsFolder);
+    const found = await existingFile(folder, hash, bulk, true);
+    if (found) {
+      // Nutstore can return zero for a nonempty object on HEAD. Verify the stored bytes before reusing it.
+      if (found.length !== data.length) await getObject(hash, data.length);
       return hash;
     }
-    success(found, [404]);
     // Some DAV servers ignore If-None-Match. The name is a SHA-256 of these exact bytes, so identical writes are safe.
     const uploaded = await request(relative, "PUT", data, { "Content-Type": "application/octet-stream", "If-None-Match": "*" });
-    success(uploaded, [200, 201, 204, 412]); return hash;
+    success(uploaded, [200, 201, 204, 412]);
+    if (uploaded.status === 412) await getObject(hash, data.length);
+    inventories.get(folder)?.set(hash, "file");
+    return hash;
   }
   async function getObject(hash: string, maximum = maxJsonBytes) {
     const data = await bytes(success(await request(objectPath(hash)), [200]), maximum);
@@ -178,8 +231,11 @@ export function createWebDavClient(connection: WebDavConnection, save: (value: W
     if (cachedIndex?.hash === current.index) return cachedIndex.value;
     const value: Index = current.index ? await getJson(current.index) : { version: 1, vaultId: current.vaultId, sequence: 0, entries: {}, operations: {} };
     if (!object(value) || value.version !== 1 || value.vaultId !== current.vaultId || value.sequence !== current.sequence || !object(value.entries) || !object(value.operations)) throw new WebDavError("Invalid WebDAV version index");
+    const versions = new Set<number>();
     for (const [key, entry] of Object.entries(value.entries)) {
       if (!object(entry) || !Number.isSafeInteger(entry.version) || entry.version < 1 || entry.version > current.sequence || !digest.test(entry.commit) || !Number.isInteger(entry.position) || entry.position < 0 || entry.position >= 100 || key.length > 1100) throw new WebDavError("Invalid WebDAV index entry");
+      if (versions.has(entry.version)) throw new WebDavError("Duplicate version in the WebDAV index");
+      versions.add(entry.version);
     }
     cachedIndex = { hash: current.index, value }; return value;
   }
@@ -228,11 +284,15 @@ export function createWebDavClient(connection: WebDavConnection, save: (value: W
       if (!Number.isSafeInteger(cursor) || cursor < 0 || cursor > current.sequence) throw new WebDavError("Remote history moved backwards. Sync stopped to preserve both copies.");
       if (cursor === current.sequence) return { cursor, items: [], more: false };
       const state = await index(current);
-      const changed = Object.entries(state.entries).filter(([, ref]) => ref.version > cursor).sort((a, b) => a[1].version - b[1].version);
+      const entries = Object.entries(state.entries);
+      const changed = entries.filter(([, ref]) => ref.version > cursor).sort((a, b) => a[1].version - b[1].version);
+      const attachmentsTotal = entries.filter(([key]) => key.startsWith("asset:")).length;
+      const indexProgress = { checked: entries.length - changed.length, total: entries.length, attachmentsTotal,
+        attachmentsChecked: attachmentsTotal - changed.filter(([key]) => key.startsWith("asset:")).length };
       const page = changed.slice(0, 100), items: RemoteItem[] = [];
-      notify?.(0, page.length);
+      notify?.(0, page.length, indexProgress);
       for (const [key, ref] of page) { items.push(await entry(key, ref, current.vaultId)); notify?.(items.length, page.length); }
-      return { cursor: changed.length > page.length ? page.at(-1)![1].version : current.sequence, items, more: changed.length > page.length };
+      return { cursor: changed.length > page.length ? page.at(-1)![1].version : current.sequence, items, more: changed.length > page.length, indexProgress };
     },
     async push(batch): Promise<SyncPushResult> {
       if (!uuid.test(batch.id) || !Array.isArray(batch.mutations) || !batch.mutations.length || batch.mutations.length > 100 || new Set(batch.mutations.map(m => m.item.key)).size !== batch.mutations.length) throw new WebDavError("Invalid WebDAV upload batch");
@@ -266,13 +326,20 @@ export function createWebDavClient(connection: WebDavConnection, save: (value: W
     },
     async upload(hash, data, notify) {
       if (!digest.test(hash) || data.length > 64 * 1024 * 1024 || hashBytes(data) !== hash) throw new WebDavError("Invalid attachment upload");
-      const manifestPath = `${root}blobs/${hash}.json`, exists = await request(manifestPath, "HEAD");
-      if (exists.status === 200) { notify?.(data.length, data.length); return; }
-      success(exists, [404]); await makeDirectory(`${root}blobs/`);
+      // Directory reads pay off across several uploads. Keep a single edit on the point-lookup path.
+      const bulk = ++attachmentCount >= 4;
+      if (bulk) await inventory(objectsFolder);
+      const name = hash + ".json";
+      if (await existingFile(blobsFolder, name, bulk, false)) { notify?.(data.length, data.length); return; }
+      await makeDirectory(blobsFolder);
       const chunks: { hash: string; size: number }[] = [];
       notify?.(0, data.length);
-      for (let i = 0; i < data.length; i += chunkSize) { const part = data.slice(i, i + chunkSize); chunks.push({ hash: await putObject(part), size: part.length }); notify?.(i + part.length, data.length); }
-      success(await request(manifestPath, "PUT", canonical({ version: 1, hash, size: data.length, chunks }), { "Content-Type": "application/json" }));
+      for (let i = 0; i < data.length; i += chunkSize) { const part = data.slice(i, i + chunkSize); chunks.push({ hash: await putObject(part, bulk), size: part.length }); notify?.(i + part.length, data.length); }
+      const manifest = canonical({ version: 1, hash, size: data.length, chunks });
+      const published = await request(blobsFolder + name, "PUT", manifest, { "Content-Type": "application/json", "If-None-Match": "*" });
+      success(published, [200, 201, 204, 412]);
+      if (published.status === 412) await remote.download(hash);
+      inventories.get(blobsFolder)?.set(name, "file");
     },
     async download(hash, notify) {
       if (!digest.test(hash)) throw new WebDavError("Invalid attachment checksum");

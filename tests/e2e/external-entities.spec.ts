@@ -38,7 +38,7 @@ test("reference review defaults to unresolved internal links, preserves URLs and
   await expect(editor.getByRole("link", { name: "Ordinary URL", exact: true })).toHaveAttribute("href", `https://www.notion.so/${urlOnly}`);
   await expect(editor.getByRole("link", { name: "Broken website", exact: true })).toHaveAttribute("href", "https://example.test/missing");
   await page.locator("#page-options > summary").click();
-  await page.locator('[data-view="source"]').click();
+  await page.locator('#page-options [data-view="source"]').click();
   await expect(page.locator(".markdown-workspace")).toHaveAttribute("data-mode", "source");
   panel = await openPanel();
   await panel.getByRole("searchbox").fill("Panel missing destination");
@@ -100,7 +100,7 @@ test("Relation and People fields resolve live while the table keeps other pendin
   const source = snapshot.dataSources[0];
   const schemaResponse = await request.put(`/api/data-sources/${source.id}`, { data: { baseRevision: source.revision, properties: [...source.properties,
     { id: "external-relation", key: "related", name: "Related", type: "relation" },
-    { id: "external-people", key: "people", name: "People", type: "people" },
+    { id: "external-people", key: "people", name: "People", type: "people", notion: { id: "people", type: "people", people: {} } },
     { id: "external-notes", key: "notes", name: "Notes", type: "text" }] } });
   expect(schemaResponse.ok()).toBeTruthy(); const schema = await schemaResponse.json();
   const rowResponse = await request.post(`/api/data-sources/${source.id}/records`, { data: { baseRevision: schema.revision, title: "Referenced record", properties: { related: [{ notionPageId: remote, unresolved: true, url: `https://www.notion.so/${remote}` }], people: [{ object: "user", id: personId }], notes: "Original notes" } } });

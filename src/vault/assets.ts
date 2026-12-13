@@ -1,4 +1,5 @@
 import { Buffer } from "buffer";
+import { maxNoteBytes, noteContentType } from "../features/notability/archive";
 import { randomUUID } from "./crypto";
 import { assetStorageName, assetMimeExtensions as mimeExtensions } from "./asset-storage";
 import type { VaultPlatform, StorageError } from "./platform";
@@ -14,6 +15,7 @@ type Host = AssetCleanupHost & {
   platform: VaultPlatform; root: string;
   serialize<T>(operation: () => Promise<T>): Promise<T>;
   pages(): Promise<Page[]>;
+  prepareRead(): Promise<void>;
   readMetadata(): Promise<Record<string, unknown>>;
   readOptional(path: string): Promise<string | null>;
   safeDirectory(path: string): Promise<void>;
@@ -97,13 +99,22 @@ export function createAssets(host: Host) {
         return { path: key, name: stored.name || null, size };
       });
     },
-    list(): Promise<AssetLibrary> {
+    list(options: { references?: boolean; signal?: AbortSignal } = {}): Promise<AssetLibrary> {
       return host.serialize(async () => {
-        const pages = await host.pages(), metadata = recordMap(await host.readMetadata());
+        options.signal?.throwIfAborted();
+        const includeReferences = options.references !== false;
+        if (!includeReferences) await host.prepareRead();
+        const pages = includeReferences ? await host.pages() : [], metadata = recordMap(await host.readMetadata());
         const references = new Map<string, AssetReference[]>(), warnings: string[] = [];
         const trashed = trashedPageIds(pages), ids = new Set(pages.map(page => page.id));
-        for (const id of referenceCache.keys()) if (!ids.has(id)) referenceCache.delete(id);
+        if (includeReferences) for (const id of referenceCache.keys()) if (!ids.has(id)) referenceCache.delete(id);
+        let checkedAt = performance.now();
         for (const page of pages) {
+          if (performance.now() - checkedAt >= 8) {
+            await new Promise<void>(resolve => setTimeout(resolve, 0));
+            checkedAt = performance.now();
+          }
+          options.signal?.throwIfAborted();
           let cached = referenceCache.get(page.id);
           if (!cached || cached.revision !== page.revision) {
             cached = { revision: page.revision, result: pageAssetReferences(page) }; referenceCache.set(page.id, cached);
@@ -116,16 +127,17 @@ export function createAssets(host: Host) {
         }
         const assets: VaultAsset[] = [], found = new Set<string>();
         const visit = async (folder: string, prefix: string) => {
+          options.signal?.throwIfAborted();
           const stat = await fs.lstat(folder);
           if (stat.isSymbolicLink() || !stat.isDirectory()) return;
-          for (const entry of await fs.readdir(folder, { withFileTypes: true })) {
-            if (entry.isSymbolicLink() || entry.name.startsWith(".")) continue;
+          const entries = await fs.readdir(folder, { withFileTypes: true });
+          for (const entry of entries) if (entry.isDirectory() && !entry.isSymbolicLink() && !entry.name.startsWith(".")) await visit(path.join(folder, entry.name), `${prefix}/${entry.name}`);
+          const files = entries.filter(entry => entry.isFile() && !entry.isSymbolicLink() && !entry.name.startsWith("."));
+          for (let offset = 0; offset < files.length; offset += 16) await Promise.all(files.slice(offset, offset + 16).map(async entry => {
             const key = `${prefix}/${entry.name}`, full = path.join(folder, entry.name);
-            if (entry.isDirectory()) { await visit(full, key); continue; }
-            if (!entry.isFile()) continue;
             try {
               const info = await fs.lstat(full);
-              if (!info.isFile() || info.isSymbolicLink()) continue;
+              if (!info.isFile() || info.isSymbolicLink()) return;
               const stored = record(metadata[key]);
               const contentType = stored.contentType || Object.entries(mimeExtensions).find(([, ext]) => key.toLowerCase().endsWith(`.${ext}`))?.[0] || "application/octet-stream";
               assets.push({ path: key, name: stored.name || entry.name, originalName: stored.name || null,
@@ -133,7 +145,7 @@ export function createAssets(host: Host) {
                 addedAt: stored.addedAt ?? null, modifiedAt: info.mtimeMs ? new Date(info.mtimeMs).toISOString() : stored.addedAt ?? null,
                 missing: false, references: references.get(key) ?? [] }); found.add(key);
             } catch (error) { if ((error as StorageError).code !== "ENOENT") throw error; }
-          }
+          }));
         };
         await visit(directory, "assets");
         for (const [key, refs] of references) if (!found.has(key)) {
@@ -142,18 +154,26 @@ export function createAssets(host: Host) {
             contentType: stored.contentType || "application/octet-stream", kind: assetKind(key, stored.contentType),
             size: null, addedAt: stored.addedAt ?? null, modifiedAt: null, missing: true, references: refs });
         }
-        return { assets: assets.sort((a, b) => a.name.localeCompare(b.name) || a.path.localeCompare(b.path)), warnings };
+        return { assets: assets.sort((a, b) => a.name.localeCompare(b.name) || a.path.localeCompare(b.path)), warnings, ...(!includeReferences ? { referencesPending: true } : {}) };
       });
     },
     upload(name: unknown, contentType: unknown, data: unknown) {
       return host.serialize(async () => {
-        if (typeof name !== "string" || !name.trim() || typeof contentType !== "string" || typeof data !== "string") throw new VaultError(400, "Attachments require name, contentType, and base64 data");
-        if (data.length > 28 * 1024 * 1024) throw new VaultError(413, "Attachment exceeds 20 MB");
-        // Avoid a repeating four-character regex group: large valid files can overflow V8's stack.
-        if (data.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(data)) throw new VaultError(400, "Invalid attachment base64 encoding");
-        const bytes = Buffer.from(data, "base64");
-        if (bytes.toString("base64") !== data) throw new VaultError(400, "Invalid attachment base64 encoding");
-        if (bytes.length > 20 * 1024 * 1024) throw new VaultError(413, "Attachment exceeds 20 MB");
+        const noteBytes = Buffer.isBuffer(data) && contentType === noteContentType && typeof name === "string" && /\.note$/i.test(name) ? data : null;
+        if (typeof name !== "string" || !name.trim() || typeof contentType !== "string" || (typeof data !== "string" && !noteBytes)) throw new VaultError(400, "Attachments require name, contentType, and base64 data");
+        let bytes: Buffer;
+        if (noteBytes) {
+          if (noteBytes.length > maxNoteBytes) throw new VaultError(413, "Notability file exceeds 80 MiB.");
+          bytes = noteBytes;
+        } else {
+          if (typeof data !== "string") throw new VaultError(400, "Invalid attachment data");
+          if (data.length > 28 * 1024 * 1024) throw new VaultError(413, "Attachment exceeds 20 MB");
+          // Avoid a repeating four-character regex group: large valid files can overflow V8's stack.
+          if (data.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(data)) throw new VaultError(400, "Invalid attachment base64 encoding");
+          bytes = Buffer.from(data, "base64");
+          if (bytes.toString("base64") !== data) throw new VaultError(400, "Invalid attachment base64 encoding");
+          if (bytes.length > 20 * 1024 * 1024) throw new VaultError(413, "Attachment exceeds 20 MB");
+        }
         await host.pages(); // Recover pending page transactions before touching shared metadata.
         const before = await host.readOptional(metadataPath), metadata = await host.readMetadata();
         const records = recordMap(metadata);

@@ -580,7 +580,7 @@ export function inlineMarkdown(
   pageMentions = false,
   escapeSuperscript = false,
   legacyEscapes = false,
-  options: { mmdAttributes?: boolean; literalExtensions?: boolean; htmlMarksFirst?: boolean; notionBreaks?: boolean; notionV2?: boolean; notionMarkdownMarks?: boolean } = {},
+  options: { mmdAttributes?: boolean; literalExtensions?: boolean; htmlMarksFirst?: boolean; notionBreaks?: boolean; markdownHardBreaks?: boolean; notionV2?: boolean; notionMarkdownMarks?: boolean } = {},
 ): string {
   let result = "";
   let active: Mark[] = [];
@@ -705,7 +705,7 @@ export function inlineMarkdown(
     else if (isEditorKind(child, "footnote_reference"))
       result += "[^" + child.attrs.label + "]";
     else if (isEditorKind(child, "hard_break"))
-      result += options.notionV2 ? "\\\n" : notion || options.notionBreaks ? "<br>" : "  \n";
+      result += options.notionV2 || options.markdownHardBreaks ? "\\\n" : notion || options.notionBreaks ? "<br>" : "  \n";
     else if (isEditorKind(child, "page_link")) {
       const target = String(child.attrs.target).replace(/[\[\]\r\n]/g, "");
       const label = String(child.attrs.label || target).replace(
@@ -837,6 +837,7 @@ function newlineCount(value: string): number {
 export function serializeEditorMarkdown(
   doc: EditorNode,
   writeBlock = blockMarkdown,
+  atBoundary?: (node: EditorNode, source: string, previous: string, nextOriginal: string) => string,
 ): string {
   if (
     doc.attrs.source !== null &&
@@ -847,26 +848,29 @@ export function serializeEditorMarkdown(
   const gaps: string[] = doc.attrs.sourceGaps || [];
   const used = new Set<number>();
   const preserved = new Set<number>();
-  let result = "";
+  let result = doc.attrs.sourcePrefix || "";
   let previousKey: number | null = null;
   let previousUnchanged = true;
   let previousContent = "";
   let previousSourceEnd: number | null = null;
+  // Nested slices include the former parent's indentation. Only a root
+  // source key with the same content can supply a verbatim neighbor.
+  const reusableSource = (node: EditorNode | null): string | null =>
+    node && typeof node.attrs.sourceKey === "number" && typeof node.attrs.source === "string" &&
+      node.attrs.sourceFingerprint === editorFingerprint(node) ? node.attrs.source : null;
   doc.forEach((node, _offset, index) => {
     const key =
       typeof node.attrs.sourceKey === "number" &&
       !used.has(node.attrs.sourceKey)
         ? (node.attrs.sourceKey as number)
         : null;
-    const unchanged =
-      // Nested source slices include their former parent's indentation. Once
-      // promoted to the root, write them at their new depth instead of reusing it.
-      typeof node.attrs.sourceKey === "number" &&
-      node.attrs.source !== null &&
-      node.attrs.sourceFingerprint === editorFingerprint(node);
-    const content = unchanged
-      ? node.attrs.source
-      : writeBlock(node).replace(/\r\n|\n|\r/g, newline);
+    let content = reusableSource(node);
+    const unchanged = content !== null;
+    if (content === null) {
+      content = writeBlock(node);
+      if (atBoundary) content = atBoundary(node, content, previousContent, reusableSource(doc.maybeChild(index + 1)) ?? "");
+      content = content.replace(/\r\n|\n|\r/g, newline);
+    }
     let gap = key === null ? "" : (gaps[key] ?? "");
     // The first surviving block no longer needs the separator owned by a
     // deleted leading empty paragraph. Keep an unmatched source newline.

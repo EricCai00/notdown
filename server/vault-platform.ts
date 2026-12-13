@@ -1,6 +1,6 @@
-import { promises as fs } from "node:fs";
+import { constants, promises as fs } from "node:fs";
 import path from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { Buffer } from "buffer";
 import { VaultError } from "../src/vault/vault.js";
@@ -15,10 +15,37 @@ async function readFile(file: string, encoding?: "utf8"): Promise<Buffer | strin
   return encoding ? bytes.toString(encoding) : Buffer.from(bytes);
 }
 
+async function hashFile(file: string) {
+  const stat = await fs.lstat(file);
+  if (!stat.isFile() || stat.isSymbolicLink()) throw new VaultError(422, "Invalid sync file");
+  const handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  try {
+    const hash = createHash("sha256");
+    let size = 0;
+    for await (const bytes of handle.createReadStream({ highWaterMark: 256 * 1024, autoClose: false })) {
+      hash.update(bytes);
+      size += bytes.length;
+    }
+    return { hash: hash.digest("hex"), size };
+  } finally { await handle.close(); }
+}
+
+async function hashFiles(files: string[]) {
+  const result: { hash: string; size: number }[] = [];
+  for (let i = 0; i < files.length; i += 8) {
+    const group = await Promise.allSettled(files.slice(i, i + 8).map(hashFile));
+    for (const entry of group) {
+      if (entry.status === "rejected") throw entry.reason;
+      result.push(entry.value);
+    }
+  }
+  return result;
+}
+
 /** Desktop owns OS paths, the process lock, durable writes and system recycle bin. */
 export const nodeVaultPlatform: VaultPlatform = {
   id: "node",
-  fs: { ...fs, readFile },
+  fs: { ...fs, readFile, hashFiles },
   path,
   environment: process.env,
   recycleFile,

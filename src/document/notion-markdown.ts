@@ -2,7 +2,7 @@ import { createEditorNode, editorKind, isEditorKind } from "./node-identity";
 import MarkdownIt from "markdown-it";
 import { installNotionRichText } from "./notion-rich-text";
 import { readOfficialNotionBlock, writeOfficialNotionBlock } from "./notion-official-blocks";
-import { readNotionV2Block, notionSourceTags } from "./notion-v2";
+import { isNotionListSource, readNotionV2Block, notionSourceTags } from "./notion-v2";
 import { rChunkMarkdown } from "../markdown-engine/rmarkdown";
 import imageRule from "markdown-it/lib/rules_inline/image.mjs";
 import linkRule from "markdown-it/lib/rules_inline/link.mjs";
@@ -380,13 +380,17 @@ export function parseNotionMarkdown(source: string, allowObject: (name: string) 
     order?: number;
   } {
     const text = textAt(from);
-    // Notdown is a union of the published formats: canonical media carriers
-    // are also readable in notes that predate the v2 page setting.
-    if (version !== "v2" && extensions && /^<(?:bookmark|embed)\s[^>]*\bsource=|^<link-preview(?:\s|\/?>)/.test(text)) {
+    // Explicit Notion lists and canonical media can also occur in an
+    // unversioned Notdown note. Their contents use the carrier's dialect.
+    const taggedList = isNotionListSource(text);
+    if (version !== "v2" && extensions && (taggedList || /^<(?:bookmark|embed)\s[^>]*\bsource=|^<link-preview(?:\s|\/?>)/.test(text))) {
       const raw = lines.slice(from, end).map(line => line.slice(level));
+      const inline = taggedList
+        ? (source: string) => parseInline(md.parseInline(source, { notionV2: true, extensions })[0]?.children ?? [])
+        : extensions.inline;
       const result = readNotionV2Block(raw, 0, raw.length,
-        source => parseNotionMarkdown(source, allowObject, extensions, version),
-        source => extensions.inline(source), (body, attrs) => parseTable(body, attrs, extensions.inline, true), true);
+        source => parseNotionMarkdown(source, allowObject, extensions, taggedList ? "v2" : version, nesting + 1),
+        inline, (body, attrs) => parseTable(body, attrs, inline, !taggedList), true);
       if (result) return { node: result.node, next: from + result.next };
     }
     if (version === "v2" && text.trimStart().startsWith("![")) {
@@ -675,7 +679,7 @@ export function parseNotionMarkdown(source: string, allowObject: (name: string) 
           }, paragraph(checkbox ? list[3].slice(checkbox[0].length) : list[3])),
         next: from + 1,
         list: list[2] ? "ordered_list" : "bullet_list",
-        order: Number(list[2]) || 1,
+        order: extensions && list[2] !== undefined ? Number(list[2]) : Number(list[2]) || 1,
       };
     }
     if (/^\s*---\s*$/.test(line))
@@ -710,7 +714,17 @@ export function parseNotionMarkdown(source: string, allowObject: (name: string) 
     const result: PMNode[] = [];
     const siblingSource = lines.slice(from, end).map(line => line.startsWith("\t".repeat(level)) ? line.slice(level) : line).join("\n");
     const prepared = version === "v2" ? v2MarkdownBlocks(siblingSource, extensions, allowObject, nesting) : new Map<number, { node: PMNode; lines: number }>();
-    for (const [at, value] of extensions?.blocks(siblingSource, from === 0 && level === 0) ?? []) if (!prepared.has(at)) prepared.set(at, value);
+    for (const [at, value] of extensions?.blocks(siblingSource, from === 0 && level === 0) ?? []) {
+      const ordinary = prepared.get(at);
+      // An enabled dialect extension can have a more specific reading than
+      // plain v2 prose or a quote, e.g. [toc] or a GitHub alert. Explicit tags,
+      // code fences and malformed source keep their original reader.
+      if (!ordinary || ((isEditorKind(ordinary.node, "paragraph") || isEditorKind(ordinary.node, "blockquote")) &&
+          !lines[from + at].trimStart().startsWith("<") &&
+          ["table_of_contents", "callout", "definition_list", "line_block", "footnote", "fenced_div", "example_list"].includes(editorKind(value.node)))) {
+        prepared.set(at, value);
+      }
+    }
     for (let cursor = from; cursor < end;) {
       if (!lines[cursor].trim()) {
         cursor++;
@@ -769,6 +783,8 @@ export function parseNotionMarkdown(source: string, allowObject: (name: string) 
         const previous = result.at(-1);
         const consecutive =
           isEditorKind(previous, item.list) &&
+          (item.list !== "bullet_list" || !extensions ||
+            previous.attrs.source?.trimStart()[0] === node.attrs.source.trimStart()[0]) &&
           (item.list !== "ordered_list" ||
             Number(previous.attrs.order) + previous.childCount === item.order);
         if (consecutive) {

@@ -16,6 +16,27 @@ async function fixture(t: test.TestContext) {
   return { root, vault, metadata: path.join(root, "metadata.json"), file: (id: string) => path.join(root, "pages", `${id}.md`) };
 }
 
+test("new pages default to Notdown and preserve explicit formats and legacy pages", async t => {
+  const { root, vault, file } = await fixture(t);
+  const page = await vault.create({ title: "New page", body: "Text" });
+  assert.deepEqual((await createVault(root).get(page.id)).syntax, { version: 1, variant: "notdown", extensions: {} });
+  assert.equal(await fs.readFile(file(page.id), "utf8"), "Text");
+  for (const format of ["notion-markdown", "markdown"] as const) {
+    const explicit = await vault.create({ bodyFormat: format });
+    assert.equal(explicit.syntax, undefined);
+    assert.equal(explicit.bodyFormat, format);
+    const raw = `---\nbodyFormat: ${format}\n---\nBody\n`;
+    const declared = await vault.create({ body: raw });
+    assert.equal(declared.syntax, undefined);
+    assert.equal(declared.bodyFormat, format);
+    assert.equal(declared.body, raw);
+  }
+  const gfm = { version: 1, variant: "gfm", extensions: {} } as const;
+  assert.deepEqual((await vault.create({ syntax: gfm })).syntax, gfm);
+  const legacy = await vault.create({ bodyFormat: "notion-markdown", title: "Old note" });
+  assert.equal((await vault.update(legacy.id, { title: "Renamed" }, legacy.revision)).syntax, undefined);
+});
+
 test("new files contain exactly their source and independent JSON entries survive reopen", async t => {
   const { root, vault, metadata, file } = await fixture(t);
   const body = "\uFEFF# Title\r\n\r\n```yaml\r\ntitle: code\r\n```\r\n";

@@ -6,7 +6,7 @@
 
 2026-10-27: creating or editing a Web embed now writes the official `<embed source="…">题注</embed>` form instead of generating a web-embed tag. Existing official src encoding for HTML embeds remains supported. Dimensions, alignment and other information absent from the official format use necessary supplementary attributes; see [custom extensions](../reference/NOTDOWN-EXTENSIONS.md). Older representations below are historical examples only.
 
-Choose Image, Video, Audio, PDF, File, HTML embed or Web embed from the `/` menu. Available entries depend on the current Markdown dialect. Dialects without media blocks offer images and ordinary file links.
+Choose Image, Video, Audio, PDF, Handwriting, File, HTML embed or Web embed from the `/` menu. Available entries depend on the current Markdown dialect. Dialects without media blocks offer images and ordinary file links.
 
 <a id="选择合适的内容类型"></a>
 
@@ -16,7 +16,8 @@ Choose Image, Video, Audio, PDF, File, HTML embed or Web embed from the `/` menu
 | --- | --- |
 | Image | Displays an image with an editable caption. Notdown can save dimensions, alignment and reversible cropping. |
 | Video / Audio | Plays media files in a player; Video also recognizes supported YouTube URLs. |
-| PDF | Previews local PDFs in the browser; available capabilities depend on the browser. |
+| PDF | Drag either bottom corner of a local PDF preview to adjust its width and height while the preview is open. The filename opens it separately and the desktop viewer closes directly. Available PDF controls depend on the browser. |
+| Handwriting | Scroll through the vector ink pages of a local Notability `.note`. [Import handwriting](DESKTOP-AND-IMPORT.md#import-notability-handwriting). |
 | File | Displays a file card. Selecting an image, audio file or PDF does not automatically turn it into a player. |
 | Web bookmark | Displays a web bookmark with its site icon, title, description and URL. |
 | HTML embed | Uploads or accepts a dropped HTML file, saves it as a vault attachment, then previews it. |
@@ -38,6 +39,8 @@ Cleanup uses the same vault lock and rechecks page/conflict revisions and attach
 
 Open **Attachments** in the desktop/browser sidebar to browse local attachments in the current vault. Search by name or path, filter by file type, and sort by name, size or registration time. Select a file to preview images, audio/video, PDF or sandboxed HTML, download the original, copy its relative path, or view referring pages. Ordinary files provide downloads; media previews still depend on browser support.
 
+The file inventory appears before Markdown reference checking finishes. While **Checking attachment references…** is shown, counts and referring pages are still pending; page-only filtering and missing-reference entries become complete after that check. Reopening the library displays its last complete snapshot while refreshing. Closing cancels the request and pending reference checks. Inventory scans inspect file metadata with bounded parallel reads and do not read attachment bytes or page bodies.
+
 - **Upload files** accepts multiple files and uploads them individually, with a 15 MB limit per file. Files completed before a failure remain saved. Original filenames, types, byte counts and registration times are stored in `metadata.json`, under the `assets` field; bodies continue to reference stable `assets/…` paths.
 - The page menu's **Page attachments** starts with **This page only** selected; clear it to browse the entire vault. Pending input is captured and saved before the library opens; save conflicts preserve the draft.
 - Use **From attachments** in the insertion menu to reuse files, or choose **Insert into page** in attachment details. **Insert as** offers images, audio/video, PDF or File / link according to the current dialect. Explicit File choices retain file-card semantics; dialects without media blocks use ordinary Markdown file links. Insertion adds a reference without copying the file.
@@ -51,7 +54,9 @@ Reference counts exclude historical snapshots, unsaved drafts in other windows a
 
 ## Images
 
-Standalone images show a toolbar on hover or keyboard focus for alignment, captions, cropping, expansion, download and more actions. Side handles support dragging or keyboard resizing. Cropping changes the displayed region without overwriting the original and can be reset or undone. See the [image toolbar](INLINE-OBJECTS.md#image-controls) for operations and dialect constraints.
+In the desktop Page editor, place the cursor where you want the image and press **Ctrl+V** to paste a screenshot or copied image. Notdown saves it in the current vault’s attachments and inserts a Markdown reference. The same shortcut works in the Page pane of Split view. Each image can be up to 15 MB.
+
+On Android, **•••** below a standalone image opens its alignment, caption, crop, expand and download actions. Desktop users can hover or focus the image to reveal the toolbar and use the side handles to resize it. Cropping changes the displayed region and can be reset or undone. See the [image controls](INLINE-OBJECTS.md#image-controls) for operations and dialect constraints.
 
 New uploads have no caption by default and do not show the filename below the image. Use **Edit caption** in the toolbar to add one. Explicit captions in existing Markdown remain visible; filenames or extensions do not automatically hide them.
 
@@ -96,7 +101,7 @@ URL-only bookmarks, including Notion imports, fetch page information on demand w
 
 Enter an HTTP(S) URL through **Web embed**. Notdown saves `<web-embed url="…"/>` and uses a dedicated URL replacement flow. It shares the underlying node with HTML attachments, while its entry point and file operations have separate purposes.
 
-Embedded pages support direct interaction. The floating toolbar offers alignment, captions, opening and more actions; side handles resize the embed. The menu offers URL replacement, fullscreen, opening the page and copying the original link. Centered embeds remain centered after mouse/keyboard resizing and reload. Existing anchors enable block links.
+Embedded pages support direct interaction. On Android, tap **•••** above the preview for alignment, captions, opening and more actions. On desktop, these commands appear in the floating toolbar. Use the side handles to resize the embed. The options menu includes URL replacement, full screen and copying the original link. Centered embeds remain centered after mouse or keyboard resizing and reload. Existing anchors enable block links.
 
 Web embeds do not offer HTML file replacement. Remote authentication, downloads and embedding restrictions are controlled by the site and browser. The menu has no Notion comments, suggested changes, AI actions or cross-page movement.
 

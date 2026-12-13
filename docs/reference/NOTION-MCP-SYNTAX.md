@@ -59,10 +59,12 @@ The verification is located in `tests/unit/notion-mcp-spec.test.ts` and `tests/e
 
 ## Notion v2 persistence rules
 
-`syntax.notionVersion: "v2"`Use [ official Notion-flavored Markdown ](https://developers.notion.com/guides/data-apis/notion-flavored-markdown). The labels of v1 Enhanced Markdown and v2 are different; the existing version of the page is retained and the version is not automatically switched through editing.
+`syntax.notionVersion: "v2"` selects Notion-flavored Markdown. The v2 specification uses block tags for attributes, child blocks and significant edge whitespace. It documents task markers for ordinary to-dos and a tag for colored to-dos. Editing uses the page's saved format version. [Notion-flavored Markdown specification](https://developers.notion.com/guides/data-apis/notion-flavored-markdown).
 
-New or edited ordinary titles, lists and references without sub-blocks, tasks, bold italics and strikethroughs, ordinary pictures, colorless formulas and tables that can be expressed without loss are given priority in outputting Markdown. Ordinary tables require complete first row headers, regular rows and columns, single-segment cells, and no column width, color, and other attributes; other tables retain the official table carrier. Bold italics and strikethroughs are first serialized with Markdown, and then verified with the same v2 inline parser; use official `<b>` / `<i>` / `<s>` when the same content and tags cannot be restored, including ambiguities such as edge blanks and interleaved tags.
+The v2 writer prefers Markdown for ordinary headings, flat lists, tasks, simple quotes, inline emphasis, plain images, equations and regular tables with a full header row. On Notdown pages the same preference extends to nested lists, mixed task and numbered lists, and multi-paragraph quotes. The writer checks whether the page can recover the same structure and properties. See [Writing new content](NOTDOWN-SUPERSET.md#writing-new-content).
 
-`<u>`, `<span color="…">`, `<p>` / `<h1>` - `<h4>` / `<quote>` / `<li>`, toggle, callout, columns, mentions, audio and video and other exclusive objects with attributes or sub-blocks are still expressed according to official tags. Notdown extensions are still controlled by `variant` boundaries. The original text retention mechanism takes precedence over normalization: old unedited blocks, unknown fields, code fences, and unknown structures are not rewritten due to adjacent edits, and the user vault is not traversed or migrated.
+Tags preserve significant edge whitespace, ambiguous inline marks, block colors, styled cells and Notion-specific objects. The strict Notion variant retains its official writers. Unedited blocks, including existing tagged lists, keep their original source across adjacent edits.
+
+In the Notdown variant, a tagged list can contain both ordinary items and tasks. Toggling a task preserves its child blocks and its position in the list. The strict Notion Markdown writer puts complex tasks between runs of tagged list items.
 
 Regression coverage: `tests/unit/notion-v2.test.ts` vs. `tests/e2e/mobile.spec.ts`.

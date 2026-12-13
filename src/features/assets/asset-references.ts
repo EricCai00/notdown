@@ -2,11 +2,12 @@ import { parseFragment } from "parse5";
 import { parseNative } from "../../markdown-engine/codec";
 import { defaultSyntax } from "../../markdown-engine/config";
 import { editorKind } from "../../document/node-identity";
+import { imageModel } from "../../document/image-layout";
 import type { Page } from "../../shared/types";
 import { localAssetPath } from "./asset-model";
 
 const referenceFields: Record<string, string[]> = {
-  image: ["src"], image_block: ["src"], media_block: ["src"], notion_embed: ["src"], web_embed: ["url"],
+  media_block: ["src"], notion_embed: ["src"], web_embed: ["url"],
   meeting_notes: ["audio"], web_bookmark: ["image", "icon", "url"], link_preview: ["image", "url"],
   link_mention: ["url"], callout: ["icon"],
 };
@@ -36,6 +37,8 @@ export function pageAssetReferences(page: Page) {
         if (/assets\//.test(String(node.attrs.raw || node.attrs.source || node.textContent))) uncertain = true;
         return false;
       }
+      const image = imageModel(node);
+      if (image) add(image.src, "Body");
       for (const key of referenceFields[kind] ?? []) add(node.attrs[key], "Body");
       if (kind === "mail") for (const path of String(node.attrs.attachments || node.attrs.nfmAttrs?.attachments || "").split(",")) add(path.trim(), "Body");
       for (const mark of node.marks) if (mark.type.name === "link") add(mark.attrs.href, "Body");

@@ -62,8 +62,14 @@ test(
     const { tools } = await client.listTools();
     assert.deepEqual(tools.map((tool) => tool.name).sort(), [
       "create_page",
+      "get_backlinks",
+      "list_data_sources",
       "list_pages",
+      "patch_page",
+      "query_records",
       "read_page",
+      "search_pages",
+      "update_cell",
       "update_page",
     ]);
     assert.ok(

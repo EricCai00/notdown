@@ -10,16 +10,23 @@ import { createManagedVaultFolder, listManagedVaults, loadLocalEnv, resolveVault
 import { DesktopLifecycle } from "./lifecycle.js";
 import { createUILanguageStore } from "./ui-language.js";
 import { readNotionClipboard } from "./notion-clipboard.js";
+import { createAgentGrant, type AgentAccess } from "../../server/agent-connections.js";
+import { createDesktopReferenceReader } from "./reference-worker-client.js";
+import { localAssetPath } from "../features/assets/asset-model.js";
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
 const welcomeURL = pathToFileURL(path.join(directory, "welcome.html")).href;
 const preload = path.join(directory, "preload.cjs");
+const readExternalReferences = createDesktopReferenceReader(path.join(
+  app.isPackaged ? path.join(process.resourcesPath, "app.asar.unpacked", "desktop-dist") : directory,
+  "reference-worker.cjs",
+));
 // The app uses a light palette; native caption hover colors must match it even on dark Windows themes.
 nativeTheme.themeSource = "light";
 const integratedTitleBar: BrowserWindowConstructorOptions = {
   titleBarStyle: "hidden", titleBarOverlay: { color: "#f7f7f5", symbolColor: "#66645f", height: 36 },
 };
-type VaultWindow = { origin: string; server: Server; windows: Set<BrowserWindow>; primary: BrowserWindow };
+type VaultWindow = { origin: string; server: Server; windows: Set<BrowserWindow>; primary: BrowserWindow; grant: ReturnType<typeof createAgentGrant> };
 const vaults = new Map<string, VaultWindow>();
 const launchers = new Set<BrowserWindow>();
 const pendingCloses = new Map<number, { id: string; timer: NodeJS.Timeout; promise: Promise<boolean>; resolve(saved: boolean): void }>();
@@ -29,6 +36,8 @@ let recentsQueue = Promise.resolve();
 let notionTokenQueue = Promise.resolve();
 let openingQueue = Promise.resolve();
 app.setName("Notdown");
+// Match the AppUserModelID on the NSIS Start menu shortcut before creating any windows.
+if (process.platform === "win32" && app.isPackaged) app.setAppUserModelId("app.notdown.desktop");
 // Test invocations use a separate profile; packaged user launches always use Electron's normal profile.
 if (!app.isPackaged && process.env.NOTDOWN_DESKTOP_PROFILE) app.setPath("userData", path.resolve(process.env.NOTDOWN_DESKTOP_PROFILE));
 if (!app.isPackaged && !process.env.NOTDOWN_DESKTOP_PROFILE) loadLocalEnv();
@@ -45,6 +54,18 @@ function trusted(event: IpcMainInvokeEvent | Electron.IpcMainEvent, welcomeOnly 
   throw new Error("Untrusted desktop request");
 }
 const settingsPath = () => path.join(app.getPath("userData"), "vaults.json");
+const agentDirectory = () => path.join(app.getPath("userData"), "agent-connections");
+function agentVault(event: IpcMainInvokeEvent) {
+  const owner = trusted(event);
+  const vault = [...vaults.values()].find(v => v.primary === owner);
+  if (!vault) throw new Error("Open a knowledge base before configuring AI access.");
+  return vault;
+}
+function agentConfiguration(vault: VaultWindow) {
+  const marketplace = app.isPackaged ? path.join(process.resourcesPath, "agent-marketplace") : path.resolve(directory, "../.run/agent-marketplace");
+  const entry = path.join(marketplace, "plugins", "notdown", "server", "mcp.mjs");
+  return { command: process.execPath, args: [entry, "--desktop", "--connections", agentDirectory(), "--vault", vault.grant.id], env: { ELECTRON_RUN_AS_NODE: "1" } };
+}
 const uiLanguageStore = createUILanguageStore(() => path.join(app.getPath("userData"), "interface-language.json"));
 const notionTokenPath = () => path.join(app.getPath("userData"), "notion-import-token.bin");
 function requireTokenEncryption() {
@@ -92,7 +113,20 @@ function remember(root: string) {
   });
   return recentsQueue;
 }
-function configureWindow(window: BrowserWindow, origin?: string) {
+function isPDFAsset(url: URL) {
+  return /\.pdf$/i.test(localAssetPath(url.pathname) ?? "");
+}
+
+function openResourceWindow(vault: VaultWindow, url: URL) {
+  const child = new BrowserWindow({ width: 1200, height: 850, show: !process.env.NOTDOWN_DESKTOP_HEADLESS, webPreferences: { session: vault.primary.webContents.session, contextIsolation: true, sandbox: true, nodeIntegration: false } });
+  vault.windows.add(child);
+  if (!isPDFAsset(url)) desktopLifecycle.track(child, false);
+  child.on("closed", () => releaseWindow(vault, child));
+  configureWindow(child, vault);
+  void child.loadURL(url.href);
+}
+
+function configureWindow(window: BrowserWindow, vault?: VaultWindow) {
   window.webContents.on("before-input-event", (event, input) => {
     if (input.type !== "keyDown") return;
     if (input.key === "F11") { event.preventDefault(); window.setFullScreen(!window.isFullScreen()); }
@@ -103,26 +137,26 @@ function configureWindow(window: BrowserWindow, origin?: string) {
     }
   });
   window.webContents.on("will-navigate", (event, url) => {
-    if (origin && new URL(url).origin === origin) return;
+    const destination = new URL(url);
+    if (vault && destination.origin === vault.origin) {
+      // A PDF opened from a regular link (or the embedded viewer) must leave the editor mounted.
+      if (window === vault.primary && isPDFAsset(destination)) {
+        event.preventDefault();
+        openResourceWindow(vault, destination);
+      }
+      return;
+    }
     event.preventDefault();
     if (/^https?:\/\//.test(url)) void shell.openExternal(url);
   });
   window.webContents.setWindowOpenHandler(({ url }) => {
-    if (origin && new URL(url).origin === origin) {
-      const destination = new URL(url);
+    const destination = new URL(url);
+    if (vault && destination.origin === vault.origin) {
       if (destination.pathname === "/" && /^(?:#page\/|#vault\/|#database\/|#databases$)/.test(destination.hash)) {
         window.webContents.send("vault:open-tab", url);
         return { action: "deny" };
       }
-      const vault = [...vaults.values()].find(v => v.origin === origin);
-      if (vault) {
-        const child = new BrowserWindow({ width: 1200, height: 850, show: !process.env.NOTDOWN_DESKTOP_HEADLESS, webPreferences: { session: window.webContents.session, contextIsolation: true, sandbox: true, nodeIntegration: false } });
-        vault.windows.add(child);
-        desktopLifecycle.track(child, false);
-        child.on("closed", () => releaseWindow(vault, child));
-        configureWindow(child, origin);
-        void child.loadURL(url);
-      }
+      openResourceWindow(vault, destination);
     } else if (/^https?:\/\//.test(url)) void shell.openExternal(url);
     return { action: "deny" };
   });
@@ -163,22 +197,23 @@ async function openVaultNow(selected: string, create: boolean) {
   if (create && names.length) throw new Error("Create a vault in an empty folder. Import existing Markdown after opening the new vault.");
   if (!create && !names.includes("pages")) throw new Error("This is not a Notdown vault. Create a new vault, then use Import Markdown folder to copy these notes.");
   const token = randomUUID();
-  const web = createApp({ vaultPath: root, frontendDir: path.join(directory, "frontend"), allowedOrigins: [], accessToken: token, bookmarkProxyResolver: url => session.defaultSession.resolveProxy(url), openFile: async filename => { const error = await shell.openPath(filename); if (error) throw new Error(error); }, recycleFile: filename => shell.trashItem(filename) });
-  await web.locals.vault.list();
+  const grant = createAgentGrant(agentDirectory(), root);
+  const web = createApp({ vaultPath: root, frontendDir: path.join(directory, "frontend"), allowedOrigins: [], accessToken: token, agentGrant: grant, readExternalReferences, bookmarkProxyResolver: url => session.defaultSession.resolveProxy(url), openFile: async filename => { const error = await shell.openPath(filename); if (error) throw new Error(error); }, recycleFile: filename => shell.trashItem(filename) });
   const server = await new Promise<Server>((resolve, reject) => { const active = web.listen(0, "127.0.0.1", () => resolve(active)); active.once("error", reject); });
   server.once("close", () => web.locals.closeRNotebook());
   const address = server.address();
   if (!address || typeof address === "string") { server.close(); throw new Error("Unable to start the vault service"); }
   const origin = `http://127.0.0.1:${address.port}`;
+  await grant.open(origin).catch(error => console.warn("Agent access could not be restored", error));
   const partition = `persist:vault-${createHash("sha256").update(root).digest("hex").slice(0, 24)}`;
   const vaultSession = session.fromPartition(partition);
   vaultSession.setPermissionRequestHandler((_contents, permission, callback, details) => callback(details.requestingUrl.startsWith(`${origin}/`) && permission === "clipboard-sanitized-write"));
   vaultSession.setPermissionCheckHandler((_contents, permission, requestingOrigin) => requestingOrigin === origin && permission === "clipboard-sanitized-write");
   vaultSession.webRequest.onBeforeSendHeaders({ urls: [`${origin}/*`] }, (details, callback) => callback({ requestHeaders: { ...details.requestHeaders, "X-Notdown-Desktop": token } }));
   const window = new BrowserWindow({ ...integratedTitleBar, width: 1440, height: 950, minWidth: 700, minHeight: 540, title: "Notdown", icon: path.join(directory, "icon.png"), show: !process.env.NOTDOWN_DESKTOP_HEADLESS, webPreferences: { preload, session: vaultSession, contextIsolation: true, sandbox: true, nodeIntegration: false } });
-  const vault = { origin, server, windows: new Set([window]), primary: window };
+  const vault = { origin, server, windows: new Set([window]), primary: window, grant };
   vaults.set(root, vault);
-  configureWindow(window, origin);
+  configureWindow(window, vault);
   desktopLifecycle.track(window, true);
   const windowId = window.id;
   window.on("closed", () => { finishSave(windowId, false); releaseWindow(vault, window); });
@@ -236,6 +271,23 @@ else {
       for (const { primary } of vaults.values()) if (!primary.isDestroyed()) primary.webContents.send("ui:language:changed", value);
     });
     ipcMain.handle("notion:token:get", event => { trusted(event); return readNotionToken(); });
+    ipcMain.handle("agent:access", event => agentVault(event).grant.access);
+    ipcMain.handle("agent:set-access", async (event, mode: AgentAccess) => {
+      const { grant } = agentVault(event);
+      await grant.set(mode);
+      return grant.access;
+    });
+    ipcMain.handle("agent:copy-config", (event, format: unknown) => {
+      const vault = agentVault(event);
+      if (vault.grant.access === "off") throw new Error("Enable AI access to this vault first.");
+      const config = agentConfiguration(vault), name = "notdown_" + vault.grant.id.slice(0, 12);
+      if (format === "mcp") clipboard.writeText(JSON.stringify({ mcpServers: { [name]: config } }, null, 2));
+      else if (format === "codex") clipboard.writeText([
+        "[mcp_servers." + name + "]", "command = " + JSON.stringify(config.command), "args = " + JSON.stringify(config.args),
+        "[mcp_servers." + name + ".env]", 'ELECTRON_RUN_AS_NODE = "1"', "",
+      ].join("\n"));
+      else throw new Error("Invalid MCP client format.");
+    });
     ipcMain.handle("notion:clipboard:get", async event => { trusted(event); return readNotionClipboard(await clipboard.read()); });
     ipcMain.handle("notion:token:set", (event, token: unknown) => { trusted(event); return writeNotionToken(token); });
     ipcMain.handle("vault:welcome", event => { trusted(event); showWelcome(); });

@@ -215,6 +215,7 @@ const rows: Record<ContentCategory, Row[]> = {
       "media_block.pdf@notion_media:reference",
       "File link, not a full PDF reader.",
     ],
+    ["handwriting", "Handwriting", "ink;Notability;笔迹;手写", "leaf", "implemented", "P2", "media_block.file@notion_media:reference", "Continuous read-only ink pages from a local Notability attachment."],
     [
       "file",
       "File",

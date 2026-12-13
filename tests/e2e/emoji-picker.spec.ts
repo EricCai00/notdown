@@ -6,6 +6,7 @@ test("page icon picker searches the full catalog and remembers the selected grap
   expect(response.status()).toBe(201);
   const note = await response.json();
   await page.goto(`/#page/${note.id}`);
+  await expect(page.locator("html")).toHaveAttribute("data-emoji-style", "noto");
   await page.evaluate(() => localStorage.setItem("notdown-callout-recent-icons", JSON.stringify(["🛙", "💡", "❤", "※"])));
   await page.locator("#page-title").hover();
   await page.getByRole("button", { name: "Add icon", exact: true }).click();
@@ -21,8 +22,7 @@ test("page icon picker searches the full catalog and remembers the selected grap
   await picker.getByRole("searchbox").fill("提示");
   await expect(picker.getByRole("button", { name: "light bulb", exact: true })).toHaveAttribute("title", "light bulb");
   await picker.getByRole("searchbox").fill("");
-  await picker.getByRole("combobox", { name: "Emoji style" }).selectOption("noto");
-  await expect(page.locator("html")).toHaveAttribute("data-emoji-style", "noto");
+  await expect(picker.getByRole("combobox", { name: "Emoji style" })).toHaveValue("noto");
   await expect.poll(() => page.evaluate(() => getComputedStyle(document.documentElement).fontFamily)).toContain("Notdown Noto Emoji");
   await expect.poll(() => page.locator(".pm-document").evaluate(element => getComputedStyle(element).fontFamily)).toContain("Notdown Noto Emoji");
   expect(await page.evaluate(async () => (await document.fonts.load('24px "Notdown Noto Emoji"', "😀")).length)).toBeGreaterThan(0);

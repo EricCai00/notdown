@@ -1,12 +1,16 @@
 import { DOMSerializer, type Node as PMNode } from "prosemirror-model";
 import type { NodeView } from "prosemirror-view";
 import { fileSizeLabel } from "../document/media";
-import { assetDisplayUrl } from "../shared/asset-display";
+import { assetDisplayUrl, loadAssetDisplayUrl } from "../shared/asset-display";
+import { attachNoteReader } from "../features/notability/note-view";
 import { assetInfo } from "../shared/asset-info";
+import { mountPDFResize } from "./pdf-preview";
 
 /** Resource metadata is presentation only; it never changes the document or its revision. */
 export class MediaView implements NodeView {
   dom: HTMLElement;
+  private disposeReader?: () => void;
+  private disposePDFResize?: () => void;
   private request?: AbortController;
   constructor(private node: PMNode) {
     this.dom = this.render(node);
@@ -19,6 +23,13 @@ export class MediaView implements NodeView {
         const value = item.getAttribute(attribute);
         if (value) item.setAttribute(attribute, assetDisplayUrl(value));
       }
+    }
+    this.disposePDFResize?.();
+    const pdf = dom.querySelector<HTMLObjectElement>('object[type="application/pdf"]');
+    this.disposePDFResize = pdf ? mountPDFResize(pdf) : undefined;
+    this.disposeReader?.();
+    if (node.type.name === "block.handwriting") {
+      this.disposeReader = attachNoteReader(dom, () => loadAssetDisplayUrl(node.attrs.src));
     }
     return dom;
   }
@@ -50,8 +61,8 @@ export class MediaView implements NodeView {
     return true;
   }
   stopEvent(event: Event) {
-    return event.target instanceof Element && !!event.target.closest("audio, video, iframe, object, a");
+    return event.target instanceof Element && !!event.target.closest("audio, video, iframe, object, a, .notability-reader, .pm-pdf-resize");
   }
   ignoreMutation() { return true; }
-  destroy() { this.request?.abort(); }
+  destroy() { this.disposePDFResize?.(); this.disposeReader?.(); this.request?.abort(); }
 }

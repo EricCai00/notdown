@@ -8,7 +8,7 @@ import { catalogExtensions } from "../../src/catalog/catalog-relations";
 import { objectSamples } from "../../src/document/object-model";
 import { parseNative, serializeNative } from "../../src/markdown-engine/codec";
 
-export type Resources = { image: string; audio: string; video: string; pdf: string; text: string; bibliography: string; target: string };
+export type Resources = { image: string; audio: string; video: string; pdf: string; handwriting: string; text: string; bibliography: string; target: string };
 export type Specimen = { key: string; title: string; body: string; syntax: SyntaxConfig; objects: string[]; probes: string[]; childTarget?: string };
 const xml = (s: string) => s.replaceAll("&", "&amp;").replaceAll('"', "&quot;");
 const config = (variant: Dialect, flags: string[] = [], off: string[] = []): SyntaxConfig => ({ version: 1, variant, extensions: Object.fromEntries([...flags.map(f => [f, true]), ...off.map(f => [f, false])]) });
@@ -41,6 +41,7 @@ function objectSources(r: Resources, syntax: SyntaxConfig): Record<string, strin
     "block.image_block": `![Image caption](${r.image})`,
     "block.audio": `<audio src="${r.audio}">Synthetic tone: playback only</audio>`,
     "block.video": `<video src="${r.video}">Generated silent test video</video>`,
+    "block.handwriting": `<file src="${r.handwriting}">Two-page handwriting sample</file>`,
     "block.pdf": `<pdf src="${r.pdf}">Local one-page PDF</pdf>`,
     "block.file": `<file src="${r.text}">Download local sample text</file>`,
     "block.file_transclusion": `{{${r.text}}}`,

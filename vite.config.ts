@@ -1,12 +1,26 @@
 import { defineConfig } from "vite";
 import { build } from "esbuild";
 import path from "node:path";
+import { cp, mkdir } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import { vaultRouteIdPattern } from "./src/shared/vault-url";
 
 export default defineConfig(({ mode }) => ({
   root: mode === "mobile" ? path.resolve("src/mobile") : undefined,
+  // The same Markdown codec runs in the WebView and its worker. Use the package's
+  // character table in both contexts; its browser-only entry creates a DOM element.
+  resolve: { alias: { "decode-named-character-reference": fileURLToPath(import.meta.resolve("decode-named-character-reference")) } },
   publicDir: path.resolve("public"),
   plugins: [{
+    name: "bundled-pdf-resources",
+    async buildStart() {
+      const source = path.dirname(fileURLToPath(import.meta.resolve("pdfjs-dist/package.json")));
+      const target = path.resolve("public/vendor/pdfjs");
+      await mkdir(target, { recursive: true });
+      await Promise.all(["cmaps", "standard_fonts", "wasm", "iccs"].map(dir =>
+        cp(path.join(source, dir), path.join(target, dir), { recursive: true })));
+    },
+  }, {
     name: "notdown-ojs-sandbox",
     resolveId: id => ["virtual:notdown-ojs", "virtual:notdown-ojs-output"].includes(id) ? "\0" + id.slice(8) : undefined,
     async load(id) {

@@ -9,7 +9,7 @@ import { isPageUuid, stablePageUuid } from "./page-id.js";
 import { createPageIdMigration } from "./page-id-migration.js";
 import { trashedPageIds } from "../features/pages/page-hierarchy.js";
 import { createPeople } from "./people.js";
-import { createExternalEntities } from "./external-entities";
+import { createExternalEntities, type ExternalReferenceReader } from "./external-entities";
 import { createRuntimeSettings } from "./runtime-settings";
 import { createPageBatch } from "./page-batch";
 import { appendChildPageEntries } from "../features/pages/child-page-entries";
@@ -25,7 +25,7 @@ import { createAssets } from "./assets.js";
 import type { DatabaseResources } from "../features/databases/database-model.js";
 import type { ImportPlan } from "../../server/markdown-import.js";
 import type { ImportProgress } from "../shared/import-progress.js";
-import { comparePageOrder, orderBetween, pageOrderKey, type PageMoveInput } from "../features/pages/page-order.js";
+import { comparePageOrder, orderBetween, pageOrderKey, pagesInOrder, type PageMoveInput } from "../features/pages/page-order.js";
 import type { BodyFormat } from "../document/notion-syntax.js";
 import {
   validSyntax,
@@ -34,6 +34,7 @@ import {
 } from "../markdown-engine/config.js";
 
 export type Page = {
+  notionImport?: Record<string, unknown>;
   importedEmptyTitle?: boolean;
   dataSourceTrashed?: boolean;
   dataSourceId?: string;
@@ -207,6 +208,8 @@ export function createVault(vaultPath: string, platform: VaultPlatform, options:
     return {
       source, filePath, metadata: defaults,
       page: {
+        ...(metadata.notionImport && typeof metadata.notionImport === "object" && !Array.isArray(metadata.notionImport)
+          ? { notionImport: metadata.notionImport as Record<string, unknown> } : {}),
         ...(emptyImportedTitle ? { importedEmptyTitle: true } : {}),
         ...(legacyIds.length ? { legacyIds } : {}),
         id: id as string, title: title as string, parent: parent as string | null,
@@ -273,6 +276,8 @@ export function createVault(vaultPath: string, platform: VaultPlatform, options:
       set("icon", input.icon ?? "📄");
       set("properties", input.properties ?? {});
       set("bodyFormat", input.bodyFormat ?? "notion-markdown");
+      if (input.syntax === undefined && input.bodyFormat === undefined && !own(overlay, "syntax") && !own(overlay, "bodyFormat"))
+        set("syntax", { version: 1, variant: "notdown", extensions: {} });
     } else {
       for (const key of [
         "title",
@@ -352,19 +357,20 @@ export function createVault(vaultPath: string, platform: VaultPlatform, options:
     void tail.then(() => { if (vaultQueues.get(queueKey) === tail) vaultQueues.delete(queueKey); });
     return next;
   }
-  async function readRawMetadata(): Promise<MetadataFile> {
+  function parseMetadata(source: string | null): MetadataFile {
+    if (source === null) return { version: 1, pages: {} };
     try {
-      const stat = await fs.lstat(metadataPath);
-      if (!stat.isFile() || stat.isSymbolicLink()) throw new Error("file");
-      const value = JSON.parse(await fs.readFile(metadataPath, "utf8"));
+      const value = JSON.parse(source);
       if (value?.version !== 1 || !value.pages || typeof value.pages !== "object" || Array.isArray(value.pages) ||
           Object.values(value.pages).some(entry => !entry || typeof entry !== "object" || Array.isArray(entry))) throw new Error("schema");
       return value;
-    } catch (error) {
-      if ((error as StorageError).code === "ENOENT") return { version: 1, pages: {} };
-      throw new VaultError(422, "Invalid vault metadata.json; original file was preserved");
-    }
+    } catch { throw new VaultError(422, "Invalid vault metadata.json; original file was preserved"); }
   }
+  async function metadataSource() {
+    try { return await readOptional(metadataPath); }
+    catch { throw new VaultError(422, "Invalid vault metadata.json; original file was preserved"); }
+  }
+  async function readRawMetadata(): Promise<MetadataFile> { return parseMetadata(await metadataSource()); }
   async function readMetadata(): Promise<MetadataFile> { return databaseFiles.read(await readRawMetadata()); }
   function entryMetadata(entry: Record<string, unknown>) {
     const { file: _file, sourceHash: _hash, ...metadata } = entry;
@@ -458,7 +464,9 @@ export function createVault(vaultPath: string, platform: VaultPlatform, options:
   const decodedPages = new Map<string, { source: string; metadata: string; stored: StoredPage }>();
   async function scan(): Promise<Map<string, StoredPage>> {
     await prepareRead();
-    const index = await readMetadata();
+    return scanWithMetadata(await readMetadata());
+  }
+  async function scanWithMetadata(index: MetadataFile): Promise<Map<string, StoredPage>> {
     const result = new Map<string, StoredPage>();
     const entries = await fs.readdir(pagesPath, { withFileTypes: true });
     const filenames = new Set(entries.map(entry => entry.name));
@@ -478,17 +486,16 @@ export function createVault(vaultPath: string, platform: VaultPlatform, options:
     const liveFiles = new Set(files.map(entry => path.join(pagesPath, entry.name)));
     for (const file of decodedPages.keys()) if (!liveFiles.has(file)) decodedPages.delete(file);
     // Bound pending IO and preserve deterministic duplicate/rename resolution.
-    for (let offset = 0; offset < files.length; offset += 16) {
-      const batch = await Promise.allSettled(files.slice(offset, offset + 16).map(async entry => {
-        const filePath = path.join(pagesPath, entry.name);
-        const stat = await fs.lstat(filePath);
-        if (!stat.isFile() || stat.isSymbolicLink()) return undefined;
-        return { entry, filePath, source: await fs.readFile(filePath, "utf8") };
-      }));
-      for (const read of batch) {
-        if (read.status === "rejected") throw read.reason;
-        if (!read.value) continue;
-        const { entry, filePath, source } = read.value;
+    const batchSize = fs.readTexts ? 64 : 16;
+    for (let offset = 0; offset < files.length; offset += batchSize) {
+      const batch = files.slice(offset, offset + batchSize), paths = batch.map(entry => path.join(pagesPath, entry.name));
+      const sources = fs.readTexts ? await fs.readTexts(paths) : (await Promise.allSettled(paths.map(async file => {
+        const stat = await fs.lstat(file);
+        return stat.isFile() && !stat.isSymbolicLink() ? fs.readFile(file, "utf8") : undefined;
+      }))).map(read => { if (read.status === "rejected") throw read.reason; return read.value; });
+      for (const [i, source] of sources.entries()) {
+        if (source === undefined) continue;
+        const entry = batch[i], filePath = paths[i];
         let metadataEntry = byFile.get(entry.name);
         // An unambiguous byte-identical rename keeps its stable identity.
         if (!metadataEntry) {
@@ -530,9 +537,17 @@ export function createVault(vaultPath: string, platform: VaultPlatform, options:
     if (source === null) return;
     return decode(source, filePath, { ...entryMetadata(entry), id });
   }
+  async function navigationEntry(id: string) {
+    assertId(id);
+    await prepareRead();
+    const index = await databaseFiles.navigationIndex(await metadataSource(), parseMetadata);
+    const stored = await indexedPage(id, index) ?? findStoredPage(await scanWithMetadata(index), id);
+    if (!stored) throw new VaultError(404, "Page not found");
+    return { stored, index };
+  }
   async function activePage(id: string): Promise<Page> {
     await prepareRead();
-    const index = await readMetadata();
+    const index = await databaseFiles.navigationIndex(await metadataSource(), parseMetadata);
     const target = await indexedPage(id, index);
     // Ordinary pages need only their own bytes and live ancestors. Database
     // membership, aliases, renames and uncertain mappings use the full scanner.
@@ -544,7 +559,7 @@ export function createVault(vaultPath: string, platform: VaultPlatform, options:
       if (!ancestor.page.parent) return target!.page;
       ancestor = await indexedPage(ancestor.page.parent, index);
     }
-    const all = await scan(), result = findStoredPage(all, id);
+    const all = await scanWithMetadata(index), result = findStoredPage(all, id);
     if (!result || trashedPageIds([...all.values()].map(item => item.page)).has(result.page.id))
       throw new VaultError(404, "Page is in Trash or no longer exists");
     return result.page;
@@ -938,8 +953,8 @@ export function createVault(vaultPath: string, platform: VaultPlatform, options:
     if (file !== metadataPath) return atomicWrite(file, data, expected);
     await commitVaultBatch([{ path: "metadata.json", before: expected === undefined ? await readOptional(metadataPath) : expected, after: typeof data === "string" ? data : data.toString("utf8") }]);
   }
-  const syncStore = createVaultSyncStore({ platform, root, scan, serialize, readMetadata, atomicWrite, safeDirectory, decode, encode,
-    databaseDocuments: databaseFiles.listDocuments, portableMetadata: databaseFiles.portableMetadata,
+  const syncStore = createVaultSyncStore({ platform, root, scan, prepareRead, serialize, readMetadata, atomicWrite, safeDirectory, decode, encode,
+    databaseDocuments: databaseFiles.listDocuments, databaseDocument: databaseFiles.document, navigationEntry, portableMetadata: databaseFiles.portableMetadata,
     projectPageMetadata: async (id, entry) => { const index = await databaseFiles.read({ ...await readRawMetadata(), pages: { [id]: entry } }); return index.pages[id]; },
     expandMetadata: files => expandMetadata(files, undefined, true),
     snapshot: async stored => { await history.snapshot(stored, false, "Before sync"); },
@@ -1182,7 +1197,7 @@ export function createVault(vaultPath: string, platform: VaultPlatform, options:
     },
   });
 
-  const assets = createAssets({ platform, root, serialize, readMetadata, readOptional, safeDirectory, atomicWrite: writeVaultFile,
+  const assets = createAssets({ platform, root, serialize, prepareRead, readMetadata, readOptional, safeDirectory, atomicWrite: writeVaultFile,
     pages: async () => [...(await scan()).values()].map(stored => stored.page),
     recycleFile: file => (options.recycleFile ?? platform.recycleFile)(file),
     protectedPages: async () => {
@@ -1196,8 +1211,32 @@ export function createVault(vaultPath: string, platform: VaultPlatform, options:
   const people = createPeople({ platform, root, init, safeDirectory, atomicWrite, serialize });
   const externalEntities = createExternalEntities({ platform, root, serialize, readMetadata, readOptional, safeDirectory, atomicWrite: writeVaultFile, scan,
     people: () => people.list(true) });
+  async function scanWorkspace() {
+    await prepareRead();
+    const index = await readMetadata(), stored = [...(await scanWithMetadata(index)).values()];
+    const all = stored.map(item => item.page), hidden = trashedPageIds(all);
+    const pages = pagesInOrder(all.filter(page => !hidden.has(page.id)));
+    return { pages, databases: databases.listFromSnapshot(all, index), index, stored };
+  }
   return {
     externalEntities,
+    listWorkspace: () => serialize(async () => {
+      const { pages, databases } = await scanWorkspace();
+      return { pages, databases };
+    }),
+    /** Capture one post-recovery view of the same files for the phone's drawer, databases and references. */
+    async navigationSnapshot() {
+      const snapshot = await serialize(async () => ({ ...await scanWorkspace(), people: await people.list(true), generation: syncStore.contentGeneration }));
+      return { pages: structuredClone(snapshot.pages), databases: snapshot.databases, generation: snapshot.generation,
+        readReferences: (signal?: AbortSignal, extract?: ExternalReferenceReader) => externalEntities.fromSnapshot(snapshot.index, snapshot.stored, snapshot.people, signal, extract) };
+    },
+    navigationPage(id: string) {
+      return serialize(async () => {
+        const { stored: found, index } = await navigationEntry(id);
+        // Editor and schema objects belong to this window. Never hand a caller the cached projection.
+        return structuredClone({ page: found.page, source: found.page.dataSourceId ? databases.sourceFromSnapshot(found.page.dataSourceId, index) : undefined });
+      });
+    },
     vaultPath: root,
     history,
     checkpointHistory,
@@ -1515,7 +1554,7 @@ export function createVault(vaultPath: string, platform: VaultPlatform, options:
     },
     async list(options: { includeTrashed?: boolean } = {}): Promise<Page[]> {
       return serialize(async () => {
-      const all = [...(await scan()).values()].map((item) => item.page).sort(comparePageOrder);
+      const all = pagesInOrder([...(await scan()).values()].map((item) => item.page));
       const hidden = trashedPageIds(all);
       return options.includeTrashed ? all : all.filter((page) => !hidden.has(page.id));
       });

@@ -13,6 +13,9 @@ export interface VaultFileSystem {
   lstat(file: string): Promise<VaultFileInfo>;
   readFile(file: string): Promise<Buffer>;
   readFile(file: string, encoding: "utf8"): Promise<string>;
+  /** Native bridges can read ordered, regular UTF-8 files or hash their exact bytes without per-file round trips. */
+  readTexts?(files: string[]): Promise<string[]>;
+  hashFiles?(files: string[]): Promise<{ hash: string; size: number }[]>;
   readdir(directory: string, options: { withFileTypes: true }): Promise<VaultDirectoryEntry[]>;
   mkdir(directory: string, options?: { recursive?: boolean }): Promise<unknown>;
   writeFile(file: string, data: string | Uint8Array, options?: { flag?: "wx"; mode?: number }): Promise<void>;

@@ -1,9 +1,9 @@
-export function mobileAssetKey(raw: string) {
-  try { raw = decodeURIComponent(raw); } catch { return undefined; }
-  return /^\/?assets\//.test(raw) ? raw.replace(/^\//, "") : undefined;
-}
+import { localAssetPath } from "../features/assets/asset-model";
+import { assetMimeExtensions } from "../vault/asset-storage";
 
-const mimeTypes: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", avif: "image/avif", pdf: "application/pdf", mp3: "audio/mpeg", mp4: "video/mp4", webm: "video/webm" };
+export const mobileAssetKey = localAssetPath;
+
+const mimeTypes: Record<string, string> = { ...Object.fromEntries(Object.entries(assetMimeExtensions).map(([mime, extension]) => [extension, mime])), jpeg: "image/jpeg", htm: "text/html" };
 
 /** Display cache only. Loads never hold up navigation or write a document. */
 export class MobileAssetLoader {

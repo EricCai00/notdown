@@ -11,7 +11,7 @@ export function tableCaptionId(table: PMNode): string {
   return table.attrs.syntaxForm === "mmd" ? label.toLowerCase().replace(/\W+/g, "") : label;
 }
 
-export function inTableCell(state: EditorState): boolean {
+export function inTableCell(state: Pick<EditorState, "selection">): boolean {
   const { $from, $to } = state.selection;
   return [$from, $to].some(pos => {
     for (let depth = pos.depth; depth > 0; depth--)

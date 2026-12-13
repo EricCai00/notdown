@@ -9,6 +9,8 @@ import { canonicalNotionBlock } from "./canonical-notion";
 
 export type NotionElement = { tag: string; attrs: TagAttributes; from: number; openEnd: number; bodyEnd: number; to: number; selfClosing: boolean };
 
+export const isNotionListSource = (source: string): boolean => /^\s*<(?:ul|ol|todo)(?:\s|\/?>)/.test(source);
+
 /** Scan literal source, skipping fenced/inline code and escaped tags. Offsets
  * always address the original text, including CRLF and indentation. */
 export function notionTagTokens(source: string): { from: number; to: number; tag: string; closing: boolean; selfClosing: boolean; attrs: TagAttributes }[] {
@@ -171,19 +173,46 @@ export function readNotionV2Block(lines: string[], start: number, end: number,
     if (tag.tag === "toggle" && /^h[1-4]$/.test(tag.attrs.heading || "")) node = schema.nodes["structure.nested_block"].create(attrs, [createEditorNode(schema, "heading", { ...attrs, toggle: true, level: Number(tag.attrs.heading[1]) }, head.content), ...h.children]);
     else if (tag.tag === "todo") node = schema.nodes["structure.bullet_list"].create(null, schema.nodes["block.task_list_item"].create({ ...attrs, checked: tag.attrs.checked === "true" }, [head, ...h.children]));
     else node = createEditorNode(schema, ({ quote: "blockquote", toggle: "toggle_block", li: "bullet_list_item" } as Record<string,string>)[tag.tag], attrs, [head, ...h.children]);
-  } else if (["ul", "ol", "columns", "tabs"].includes(tag.tag)) {
+  } else if (tag.tag === "ul" || tag.tag === "ol") {
+    const ordered = tag.tag === "ol", items: PMNode[] = [];
+    for (let at = 0; at < body.length;) {
+      at += /^\s*/.exec(body.slice(at))![0].length;
+      if (at === body.length) break;
+      // Earlier Notdown writers could mix a one-line Markdown task with tagged items.
+      const taskLine = localProperties && !body.slice(body.lastIndexOf("\n", at - 1) + 1, at).trim()
+        && /^- \[[ xX]\](?: [^\n]*|(?=\n|$))/.exec(body.slice(at));
+      if (taskLine) {
+        if (notionTagTokens(taskLine[0]).some(token => ["li", "todo", "ul", "ol"].includes(token.tag))) return preserve(next);
+        const doc = parse(taskLine[0]), list = doc.firstChild;
+        if (doc.childCount !== 1 || list?.childCount !== 1 || editorKind(list.firstChild!) !== "task_list_item") return preserve(next);
+        items.push(list.firstChild!);
+        at += taskLine[0].length;
+        continue;
+      }
+      const part = notionElement(body, at);
+      if (!part || (part.tag !== "li" && !(localProperties && part.tag === "todo"))) return preserve(next);
+      const itemLines = body.slice(at, part.to).split("\n");
+      const item = readNotionV2Block(itemLines, 0, itemLines.length, parse, inline, parseTable, localProperties)?.node;
+      if (!item) return preserve(next);
+      if (part.tag === "todo" && editorKind(item) === "bullet_list") items.push(item.firstChild!);
+      else if (editorKind(item) === "bullet_list_item") items.push(ordered
+        ? schema.nodes["block.numbered_list_item"].create(item.attrs, item.content) : item);
+      else return preserve(next);
+      at = part.to;
+    }
+    if (!items.length) return preserve(next);
+    node = createEditorNode(schema, ordered ? "ordered_list" : "bullet_list", { ...attrs, syntaxForm: "notion", ...(ordered ? { order: orderedStart(tag.attrs.start) ?? 1, markerStyle: tag.attrs.type === "a" ? "alpha" : tag.attrs.type === "i" ? "roman" : "decimal" } : {}) }, items);
+  } else if (tag.tag === "columns" || tag.tag === "tabs") {
     const parts = elements(body); if (!parts?.length) return preserve(next);
-    const expected = ({ ul: "li", ol: "li", columns: "column", tabs: "tab" } as Record<string,string>)[tag.tag];
+    const expected = tag.tag === "columns" ? "column" : "tab";
     if (parts.some(part => part.tag !== expected)) return preserve(next);
     const nodes: PMNode[] = [];
     for (const part of parts) {
       const result = readNotionV2Block(body.slice(part.from, part.to).split("\n"), 0, body.slice(part.from, part.to).split("\n").length, parse, inline, parseTable, localProperties);
       if (!result || result.node.type.name === "block.unsupported") return preserve(next);
-      let child = result.node;
-      if (tag.tag === "ol") child = schema.nodes["block.numbered_list_item"].create(child.attrs, child.content);
-      nodes.push(child);
+      nodes.push(result.node);
     }
-    node = createEditorNode(schema, ({ ul: "bullet_list", ol: "ordered_list", columns: "columns", tabs: "tabs" } as Record<string,string>)[tag.tag], { ...attrs, syntaxForm: "notion", ...(tag.tag === "ol" ? { order: orderedStart(tag.attrs.start) ?? 1, markerStyle: tag.attrs.type === "a" ? "alpha" : tag.attrs.type === "i" ? "roman" : "decimal" } : {}) }, nodes);
+    node = createEditorNode(schema, tag.tag, { ...attrs, syntaxForm: "notion" }, nodes);
   } else if (tag.tag === "column") node = schema.nodes["structure.column"].create(attrs, content());
   else if (tag.tag === "tab") { const h = header(); node = schema.nodes["structure.tab"].create({ ...attrs, syntaxForm: "notion", title: h.title }, h.children.length ? h.children : paragraph()); }
   else if (tag.tag === "callout") node = schema.nodes["block.callout"].create({ ...attrs, icon: tag.attrs.icon ?? "💡" }, content());
@@ -251,9 +280,11 @@ function v2InlineMarkdown(node: PMNode): string {
 }
 
 export function notionV2BlockMarkdown(node: PMNode, fallback: (node: PMNode) => string, localProperties = false,
-  parse: (source: string) => PMNode = source => parseNotionMarkdown(source, undefined, undefined, "v2")): string {
+  parse: (source: string) => PMNode = source => parseNotionMarkdown(source, undefined, undefined, "v2"),
+  writeChild?: (child: PMNode) => string,
+  writeSiblings?: (nodes: readonly PMNode[]) => string[]): string {
   if (localProperties) node = canonicalNotionBlock(node);
-  const write = (child: PMNode): string => notionV2BlockMarkdown(child, fallback, localProperties, parse);
+  const write = writeChild ?? ((child: PMNode): string => notionV2BlockMarkdown(child, fallback, localProperties, parse));
   const kind = editorKind(node);
   if (Object.keys(node.attrs.markdownAttrs || {}).length ||
       kind === "heading" && node.attrs.level > 4 ||
@@ -263,7 +294,8 @@ export function notionV2BlockMarkdown(node: PMNode, fallback: (node: PMNode) => 
       kind === "ordered_list" && node.attrs.markerDelimiter === ")" ||
       kind === "image_block" && node.attrs.title) return fallback(node);
   const inline = v2InlineMarkdown;
-  const kids = childNodes(node), body = () => kids.map(write).join("\n\n");
+  const blocks = (nodes: PMNode[]) => (writeSiblings ? writeSiblings(nodes) : nodes.map(write)).join("\n\n");
+  const kids = childNodes(node), body = () => blocks(kids);
   const attrs = { ...node.attrs.nfmAttrs, ...(node.attrs.color ? { color: node.attrs.color } : {}) };
   if (localProperties && node.attrs.syntaxForm === "notion") for (const field of localMediaFields[kind] || []) {
     if (node.attrs[field]) attrs[field] = node.attrs[field]; else delete attrs[field];
@@ -278,7 +310,7 @@ export function notionV2BlockMarkdown(node: PMNode, fallback: (node: PMNode) => 
   };
   const titleBody = () => (node.firstChild ? !node.firstChild.content.size && kids.length > 1 &&
     ["bullet_list_item", "numbered_list_item", "task_list_item", "blockquote", "toggle_block"].includes(kind)
-    ? "<p />" : inline(node.firstChild) : "") + (kids.length > 1 ? "\n\n" + kids.slice(1).map(write).join("\n\n") : "");
+    ? "<p />" : inline(node.firstChild) : "") + (kids.length > 1 ? "\n\n" + blocks(kids.slice(1)) : "");
   const caption = () => node.attrs.caption === node.attrs.sourceCaptionText ? node.attrs.sourceCaption : escapeXml(node.attrs.caption || "").replace(/\r?\n/g,"\\\n");
   const noAttrs = (values: TagAttributes, allowed: string[] = []) => Object.keys(values).every(key => allowed.includes(key));
   const plainTextBlock = (child: PMNode) => editorKind(child) === "paragraph" &&
@@ -302,15 +334,33 @@ export function notionV2BlockMarkdown(node: PMNode, fallback: (node: PMNode) => 
       // A restart is part of the list's meaning. Keep its source attribute in
       // sync with edits, while preserving unrecognized values as opaque fields.
       const explicitRestart = ordered && Object.hasOwn(attrs, "start");
-      const plain = !explicitRestart && noAttrs(attrs, ordered && (!attrs.type || attrs.type === "1") ? ["type"] : []) &&
+      const plain = !writeChild && !explicitRestart && noAttrs(attrs, ordered && (!attrs.type || attrs.type === "1") ? ["type"] : []) &&
         (!ordered || node.attrs.order >= 0 && node.attrs.order <= 999999999) &&
         (!ordered || !node.attrs.markerStyle || node.attrs.markerStyle === "decimal") &&
         kids.every(item => noAttrs(item.attrs.nfmAttrs || {}, item.attrs.checked !== null ? ["checked"] : []) &&
           !item.attrs.color && item.childCount === 1 && plainTextBlock(item.firstChild!) && !inline(item.firstChild!).includes("\n"));
       if (plain) return kids.map((item, index) => `${ordered ? `${Number(node.attrs.order) + index}.` : "-"} ${item.attrs.checked === null ? "" : item.attrs.checked ? "[x] " : "[ ] "}${inline(item.firstChild!)}`).join("\n");
-      if (kids.every(child => child.attrs.checked !== null)) return kids.map(write).join("\n\n");
+      if (!ordered && noAttrs(attrs) && (!localProperties || kids.length === 1) && kids.every(child => child.attrs.checked !== null)) return kids.map(write).join("\n\n");
       if (ordered && (node.attrs.order !== 1 || orderedStart(attrs.start) !== undefined)) attrs.start = String(node.attrs.order);
-      return tag(editorKind(node) === "ordered_list" ? "ol" : "ul", "\n" + body() + "\n", editorKind(node) === "ordered_list" ? { type: node.attrs.markerStyle === "alpha" ? "a" : node.attrs.markerStyle === "roman" ? "i" : "1" } : {});
+      const wrapItems = (items: PMNode[], index: number) => tag(ordered ? "ol" : "ul", "\n" + items.map(write).join("\n\n") + "\n", ordered ? {
+        type: node.attrs.markerStyle === "alpha" ? "a" : node.attrs.markerStyle === "roman" ? "i" : "1",
+        ...(index ? { start: String(Number(node.attrs.order) + index) } : {}),
+      } : {});
+      // Strict Notion lists contain only li elements. Place complex tasks
+      // between list runs and resume the ordinal of the next numbered item.
+      if (!localProperties && kids.some(item => editorKind(item) === "task_list_item")) {
+        const runs: string[] = [];
+        let start = 0;
+        kids.forEach((item, index) => {
+          if (editorKind(item) !== "task_list_item") return;
+          if (index > start) runs.push(wrapItems(kids.slice(start, index), start));
+          runs.push(write(item));
+          start = index + 1;
+        });
+        if (start < kids.length) runs.push(wrapItems(kids.slice(start), start));
+        return runs.join("\n\n");
+      }
+      return wrapItems(kids, 0);
     }
     case "bullet_list_item": case "numbered_list_item": return tag("li", titleBody());
     case "task_list_item": return noAttrs(attrs, ["checked"]) && kids.length === 1 && plainTextBlock(kids[0]) && !inline(kids[0]).includes("\n")
@@ -353,7 +403,7 @@ export function notionV2BlockMarkdown(node: PMNode, fallback: (node: PMNode) => 
       const cols = node.attrs.columnAttrs?.length ? node.attrs.columnAttrs : (node.attrs.widths || []).map((width: string) => ({ width }));
       const width = kids[0]?.childCount || 0;
       const header = attrs["header-row"] === "true" || childNodes(kids[0]).every(cell => cell.attrs.header);
-      const plain = width > 0 && header && noAttrs(attrs, ["header-row"]) &&
+      const plain = !writeChild && width > 0 && header && noAttrs(attrs, ["header-row"]) &&
         cols.every((col: TagAttributes) => Object.values(col).every(value => !value)) &&
         kids.every((row, index) => !Object.keys(row.attrs.nfmAttrs || {}).length && row.childCount === width &&
           childNodes(row).every(cell => !Object.keys(cell.attrs.nfmAttrs || {}).length && cell.attrs.colspan === 1 && cell.attrs.rowspan === 1 &&

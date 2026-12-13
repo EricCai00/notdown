@@ -90,8 +90,4 @@ Based on: [ routing ](../../../../mybase/mybase/web/routes_query.py), [ verifica
 4. Design single write ownership and UUID ↔ LQ registration mapping, and then introduce `.mybase` projection import; two independent writable copies are not allowed to overwrite each other.
 5. MyBase Existing entitiesPUT/PATCH Norevision/ETag Optimum locks cannot be directly used as a multi-end merger protocol. Page synchronization and conflict branches are handled by the notebook storage layer.
 
-MyBase projects currently do not have a MCP service. `server/mcp.ts`The use of [Official TypeScript SDK v1](https://ts.sdk.modelcontextprotocol.io/) The stdio transport runs directly `node --import tsx server/mcp.ts`，byMCP The process of client management.stdout The error log is written for protocol messages only.stderr。
-
-Start this application page API first. MCP is forwarded to `http://127.0.0.1:4318` by default, and `NOTE_API_URL` can be used to specify other local ports; only loopback HTTP (S) origin is accepted, and remote hosts, credentials, paths, and redirections are prohibited. It does not start API, nor does it directly read or write MyBase.
-
-The tools are `list_pages` (metadata without text), `read_page`, `create_page`, `update_page`. The update requires carrying the read `baseRevision`; the conflict returns MCP, `isError: true`, HTTP status 409, `conflictId`, `current`, `proposed`. The draft is left on the conflicting branch by page API, without automatic retries or implicit merging. The client needs to explicitly review the merge; when the network fails, the write result may be unknown and must be read and confirmed first to avoid repeated creation.
+Notdown’s [local assistant integration](../features/AGENT-ACCESS.md) reads and writes the selected Notdown vault. MyBase exports use the separate integration described above.
