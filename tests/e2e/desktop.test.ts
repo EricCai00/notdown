@@ -434,6 +434,32 @@ async function chooseFolder(folder: string, mode: "create" | "open") {
   return page;
 }
 
+test("desktop resumes the active page after quit and falls back when the vault moves", async () => {
+  const folder = path.join(root, "Resume");
+  await fs.mkdir(path.join(folder, "pages"), { recursive: true });
+  for (const id of ["alpha", "beta"]) {
+    await fs.writeFile(path.join(folder, "pages", id + ".md"), `---\nid: ${id}\ntitle: ${id}\n---\nBody`);
+  }
+  const page = await chooseFolder(folder, "open");
+  const title = page.locator("#page-title");
+  await expect(title).toHaveValue(/^(alpha|beta)$/);
+  const target = await title.inputValue() === "alpha" ? "beta" : "alpha";
+  await page.evaluate(id => { location.hash = "#page/" + id; }, target);
+  await expect(title).toHaveValue(target);
+  const restart = async () => {
+    await desktop.close();
+    desktop = await electron.launch({ executablePath: process.env.NOTDOWN_PACKAGED_EXE, args: launchArgs, env: launchEnv });
+    return desktop.firstWindow();
+  };
+  const restored = await restart();
+  await expect(restored.locator("#page-title")).toHaveValue(target);
+  await desktop.close();
+  await fs.rename(folder, folder + "-moved");
+  desktop = await electron.launch({ executablePath: process.env.NOTDOWN_PACKAGED_EXE, args: launchArgs, env: launchEnv });
+  await expect((await desktop.firstWindow()).locator("[data-vault-open] input")).toBeVisible();
+  await expect(fs.stat(folder)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
 test("interface language persists across desktop origins, vaults and restart", async () => {
   const vaultPath = path.join(root, "Language"); await fs.mkdir(vaultPath);
   let page = await chooseFolder(vaultPath, "create");

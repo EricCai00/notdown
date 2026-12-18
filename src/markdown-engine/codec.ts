@@ -49,6 +49,7 @@ import { readAttributes, writeAttributes } from "./attributes.js";
 import { renderRawHtml } from "./html.js";
 import { installDialectRules, dialectCodeBlock } from "./dialects.js";
 import { editableBlankParagraphs } from "./spacing.js";
+import { mmdKeyPrefix } from "./mmd-metadata.js";
 import { installQuarto } from "./quarto";
 import { installRMarkdown, rChunkMarkdown } from "./rmarkdown";
 import { coreGfm, gfmHtmlRanges, installGfm } from "./gfm";
@@ -702,6 +703,18 @@ export function parseNative(
   return depth === 0 ? normalizeExampleNumbering(doc) : doc;
 }
 
+/** Parse clipboard text in the page's dialect, keeping implicit labels in the body. */
+export function parseClipboardMarkdown(source: string, config: SyntaxConfig): PMNode {
+  if (!enabled(config, "mmd_title_block") || !mmdKeyPrefix.test(source.replace(/^\uFEFF/, "")))
+    return parseNative(source, config);
+  const doc = parseNative(source, config, 0, { clipboard: true });
+  // All source keys and gaps in this fragment belong to the clipboard. Reusing
+  // them in another file can join adjacent blocks or bypass colon escaping.
+  return doc.type.create(null, doc.children.map(node => node.type.create(
+    { ...node.attrs, sourceKey: null, sourceStart: null, sourceEnd: null }, node.content, node.marks,
+  )));
+}
+
 /** Notion's v2 block reader owns code boundaries, including nested fences.
  * Project only recognized diagram code after that reader, retaining its source
  * and attributes instead of letting a generic code block hide the preview. */
@@ -970,7 +983,7 @@ function writeBlockBody(node: PMNode, config: SyntaxConfig, writeListChildren?: 
       if (!node.content.size) return "";
       return inline(node)
         .replace(
-          enabled(config, "mmd_title_block") ? /^([A-Za-z0-9][A-Za-z0-9 _-]*):/ : /(?!)/,
+          enabled(config, "mmd_title_block") ? mmdKeyPrefix : /(?!)/,
           "$1&#58;",
         )
         .replace(

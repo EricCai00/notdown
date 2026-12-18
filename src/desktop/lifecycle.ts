@@ -5,6 +5,7 @@ type Options = {
   saveTargets(): BrowserWindow[];
   save(window: BrowserWindow): Promise<boolean>;
   setQuitting(active: boolean): void;
+  saveSession(): void;
   welcome(): BrowserWindow;
 };
 
@@ -98,6 +99,7 @@ export class DesktopLifecycle {
     const unsaved = this.options.saveTargets().filter(window => !window.isDestroyed() && !approved.has(window.id));
     if (unsaved.length) { this.show(unsaved[0]); return; }
     this.exiting = true;
+    this.options.saveSession();
     this.tray.destroy();
     app.quit();
   }

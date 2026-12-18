@@ -2,13 +2,40 @@ import { editorKind } from "../../src/document/node-identity";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { EditorState } from "prosemirror-state";
-import { parseNative, serializeNative } from "../../src/markdown-engine/codec";
+import { parseClipboardMarkdown, parseNative, serializeNative } from "../../src/markdown-engine/codec";
 import { metadataValues } from "../../src/markdown-engine/products";
 import { contentObject, resolveContentObject } from "../../src/document/content-objects";
 import { editorSchema } from "../../src/document/editor-schema";
 import type { SyntaxConfig } from "../../src/markdown-engine/config";
 
 const mmd: SyntaxConfig = { version: 1, variant: "markdown_mmd", extensions: {} };
+const notdown: SyntaxConfig = { version: 1, variant: "notdown", extensions: {} };
+
+test("clipboard labels are body text while actual file headers still parse as metadata", () => {
+  for (const config of [notdown, mmd, { ...mmd, extensions: { metadata_values: false } }]) {
+    for (const label of ["Note: value", "Table 1: title", "12:30 appointment"]) {
+      const pasted = parseClipboardMarkdown(label, config);
+      assert.equal(pasted.firstChild!.textContent, label);
+      const reopened = parseNative(serializeNative(pasted, config), config);
+      assert.equal(editorKind(reopened.firstChild!), "paragraph");
+      assert.equal(reopened.textContent, label);
+      assert.equal(parseNative(label, config).firstChild!.attrs.metadataForm, "mmd");
+    }
+  }
+  for (const source of ["---\nTitle: Test\n---\n\nBody", "% Title\n\nBody"]) {
+    assert.ok(parseClipboardMarkdown(source, notdown).eq(parseNative(source, notdown)));
+  }
+});
+
+test("clipboard labels keep neighboring Markdown blocks separate in a new document", () => {
+  const source = "Note: **important**\n\n## Details\n\n- One\n\n~~~text\nTitle: literal\n~~~";
+  const pasted = parseClipboardMarkdown(source, notdown);
+  const reopened = parseNative(serializeNative(pasted, notdown), notdown);
+  assert.deepEqual(reopened.children.map(node => editorKind(node)), ["paragraph", "heading", "bullet_list", "code_block"]);
+  assert.deepEqual(reopened.children.map(node => node.textContent), ["Note: important", "Details", "One", "Title: literal"]);
+  assert.ok(reopened.firstChild!.lastChild!.marks.some(mark => mark.type.name === "strong"));
+});
+
 test("MMD metadata shares the front-matter object without acquiring YAML semantics", () => {
   for (const [before, after] of [['', ''], ['---\n', '\n---'], ['---\n', '\n...'], ['', '\n...']]) {
     const raw = before + 'Title: **Literal**\nCount: 001\nFlag: true\nList: [a, b]\nEmpty:\nBase Header Level: 2\n2nd-Key_Name: Keep' + after;

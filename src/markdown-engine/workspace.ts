@@ -36,7 +36,7 @@ import {
   pandocDefaults,
   type SyntaxConfig,
 } from "./config.js";
-import { parseNative, serializeNative } from "./codec.js";
+import { parseClipboardMarkdown, parseNative, serializeNative } from "./codec.js";
 import { mapScroll, type Anchor } from "../markdown-lab/scroll.js";
 import "./workspace.css";
 import "./products.css";
@@ -366,6 +366,7 @@ export class MarkdownWorkspace {
     const config = this.session.snapshot.config;
     return {
       parse: (text: string) => this.session.parse(text, config),
+      parseClipboard: (text: string) => parseClipboardMarkdown(text, config),
       serialize: (doc: ReturnType<typeof parseNative>) =>
         serializeNative(doc, config),
       format: syntaxFormat(config),

@@ -1,7 +1,8 @@
 import { locationSettingsPath, saveVaultLocation, savedCreateLocation, saveCreateLocation } from "../../server/vault-location-settings.js";
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, safeStorage, session, shell, type BrowserWindowConstructorOptions, type IpcMainInvokeEvent } from "electron";
 import { createHash, randomUUID } from "node:crypto";
-import { promises as fs } from "node:fs";
+import { promises as fs, renameSync, writeFileSync } from "node:fs";
+import { parseRoute, routeHash } from "../features/pages/page-navigation.js";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Server } from "node:http";
@@ -54,6 +55,36 @@ function trusted(event: IpcMainInvokeEvent | Electron.IpcMainEvent, welcomeOnly 
   throw new Error("Untrusted desktop request");
 }
 const settingsPath = () => path.join(app.getPath("userData"), "vaults.json");
+const sessionPath = () => path.join(app.getPath("userData"), "last-session.json");
+let lastRoot: string | undefined;
+
+// The loopback port changes on every launch. Keep only a recognized workspace route.
+function workspaceHash(hash: string) {
+  const route = parseRoute(hash);
+  return route ? routeHash(route) : "";
+}
+function saveSession() {
+  const vault = lastRoot && vaults.get(lastRoot);
+  if (!vault || vault.primary.isDestroyed()) return;
+  try {
+    const url = new URL(vault.primary.webContents.getURL());
+    const hash = url.origin === vault.origin ? workspaceHash(url.hash) : "";
+    const file = sessionPath();
+    writeFileSync(file + ".tmp", JSON.stringify({ root: lastRoot, hash }), { mode: 0o600 });
+    renameSync(file + ".tmp", file);
+  } catch (error) { console.warn("Desktop session could not be saved", error); }
+}
+async function readSession() {
+  try {
+    const saved = JSON.parse(await fs.readFile(sessionPath(), "utf8"));
+    if (typeof saved?.root === "string" && path.isAbsolute(saved.root)) {
+      return { root: saved.root as string, hash: typeof saved.hash === "string" ? workspaceHash(saved.hash) : "" };
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.warn("Desktop session could not be read", error);
+  }
+  return { root: (await recents())[0], hash: "" };
+}
 const agentDirectory = () => path.join(app.getPath("userData"), "agent-connections");
 function agentVault(event: IpcMainInvokeEvent) {
   const owner = trusted(event);
@@ -181,12 +212,12 @@ function showWelcome() {
   void window.loadURL(welcomeURL);
   return window;
 }
-function openVault(selected: string, create: boolean) {
-  const operation = openingQueue.then(() => openVaultNow(selected, create));
+function openVault(selected: string, create: boolean, resumeHash = "") {
+  const operation = openingQueue.then(() => openVaultNow(selected, create, resumeHash));
   openingQueue = operation.catch(() => {});
   return operation;
 }
-async function openVaultNow(selected: string, create: boolean) {
+async function openVaultNow(selected: string, create: boolean, resumeHash: string) {
   const stat = await fs.lstat(selected);
   if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("Choose a real folder, not a file or shortcut.");
   const root = await fs.realpath(selected);
@@ -217,7 +248,10 @@ async function openVaultNow(selected: string, create: boolean) {
   desktopLifecycle.track(window, true);
   const windowId = window.id;
   window.on("closed", () => { finishSave(windowId, false); releaseWindow(vault, window); });
-  await window.loadURL(origin);
+  window.on("focus", () => { lastRoot = root; });
+  lastRoot = root;
+  try { await window.loadURL(origin + "/" + resumeHash); }
+  catch (error) { window.destroy(); throw error; }
   await remember(root).catch(error => console.warn("Recent vault not saved", error));
 }
 
@@ -258,7 +292,7 @@ else {
   startup = app.whenReady().then(async () => {
     Menu.setApplicationMenu(null);
     desktopLifecycle = new DesktopLifecycle({ icon: path.join(directory, "icon.png"),
-      saveTargets: () => [...vaults.values()].map(vault => vault.primary), save: requestSave, welcome: showWelcome,
+      saveTargets: () => [...vaults.values()].map(vault => vault.primary), save: requestSave, welcome: showWelcome, saveSession,
       setQuitting: active => {
         for (const { primary } of vaults.values()) {
           if (!primary.isDestroyed() && !primary.webContents.isDestroyed()) primary.webContents.send("vault:quit-state", active);
@@ -357,9 +391,15 @@ else {
       finishSave(owner.id, saved === true);
     });
     const argument = process.argv.find(arg => arg.startsWith("--vault="));
-    if (argument) {
-      try { await openVault(path.resolve(argument.slice(8)), false); }
-      catch (error) { showWelcome(); void dialog.showErrorBox("Unable to open vault", String(error)); }
-    } else showWelcome();
+    const saved = await readSession();
+    const selected = argument ? path.resolve(argument.slice(8)) : saved.root;
+    if (!selected) { showWelcome(); return; }
+    try {
+      await openVault(selected, false, selected === saved.root ? saved.hash : "");
+    } catch (error) {
+      showWelcome();
+      if (argument) dialog.showErrorBox("Unable to open vault", String(error));
+      else console.warn("Previous vault unavailable", error);
+    }
   }).catch(error => { console.error(error); app.exit(1); });
 }

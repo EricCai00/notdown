@@ -72,6 +72,8 @@ Upper right corner of the normal page **Page options（…）→ View → Full w
 | Source | Edit the complete Markdown file, including the document's own YAML or Pandoc title block. |
 | Split | View source code and pages side by side, using block-level position mapping for navigation and scrolling. |
 
+In **Page** or the page pane of **Split**, plain text pasted from an input field keeps labels such as `Note: …` and `Table 1: …` in the body. To enter a MultiMarkdown title block, use **Source** and put the fields at the start of the file. When `mmd_title_block` is enabled, a blank line separates those fields from the body.
+
 Three views share draft and undo history. Pending input is collected before switching views, pages, or performing a save; Source/Page projection and reading outlines are updated after a brief pause in input. Continuous input will be combined into an undo step, and new lines and independent edits will be a new step. Character-by-character scrolling correspondence is not guaranteed for complex or reflowed content.
 
 On desktop and in the browser, the **star** at the top right adds the current page to **Favorites** in the sidebar. A filled star means the page is a favorite. Click it again to remove the page from Favorites.

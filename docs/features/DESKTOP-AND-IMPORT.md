@@ -18,6 +18,8 @@ The current scope is for local use: Windows x64 Electron installation package, v
 
 ## Usage
 
+After a normal quit, Notdown reopens the last active vault and returns to its selected page. If several vault windows were open, Notdown uses the last one in focus. The welcome screen appears on first launch or if the vault is unavailable. If the page was deleted, Notdown opens another available page or the vault overview.
+
 Desktop native controls follow the app's light theme, ensuring that the hover backgrounds of the minimize, maximize, and restore buttons are clearly visible under Windows's dark system theme.
 
 The product titles of web page labels, application windows and vault welcome pages are unified as **Notdown** without appending slogan. The welcome page only retains the operation prompts required to create and open the vault.

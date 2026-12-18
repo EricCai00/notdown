@@ -2,6 +2,7 @@ import type { Node as PMNode } from "prosemirror-model";
 import { editorKind, isEditorKind } from "../document/node-identity";
 import { listMarker } from "./advanced";
 import { enabled, type SyntaxConfig } from "./config";
+import { mmdKeyPrefix } from "./mmd-metadata";
 
 type Writer = (node: PMNode) => string;
 export type WriteSiblings = (nodes: readonly PMNode[]) => string[];
@@ -102,7 +103,8 @@ export function preferredNotdownMarkdown(node: PMNode, config: SyntaxConfig, mar
       // need the actual Notdown reader (which also understands its extensions).
       if (!node.children.some(child => isEditorKind(child, "hard_break") ||
           config.notionVersion === "v2" && child.marks.length) &&
-          !(config.notionVersion !== "v2" && isEditorKind(node, "paragraph") && /^(?:[A-Za-z][\w -]*:|%\s)/.test(node.textContent))) return;
+          !(config.notionVersion !== "v2" && isEditorKind(node, "paragraph") &&
+            (mmdKeyPrefix.test(node.textContent) || /^%\s/.test(node.textContent)))) return;
       candidate = markdown(node);
       break;
     default: return;

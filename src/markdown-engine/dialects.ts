@@ -37,7 +37,7 @@ export function installDialectRules(md: MarkdownIt, config: SyntaxConfig) {
     const first = s.src.slice(s.bMarks[start], s.eMarks[start]);
     let finish = start;
     let metadataForm = "";
-    const preferMmd = enabled(config, "mmd_title_block") &&
+    const preferMmd = !s.env.clipboard && enabled(config, "mmd_title_block") &&
       (first !== "---" || config.variant === "markdown_mmd" || !enabled(config, "yaml_metadata_block"));
     const mmd = preferMmd ? readMmdMetadata(s.src) : null;
     if (mmd) {

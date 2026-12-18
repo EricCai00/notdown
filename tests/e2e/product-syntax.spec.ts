@@ -37,7 +37,9 @@ async function open(
 }
 
 test("MMD metadata applies restricted text semantics and live normalized variables", async ({ page, request }) => {
-  const body = '---\nBase Header Level: 002\nFlag: true\nList: [a, b]\nTitle: **Literal**\n...\n\nValue [%base headerlevel]';
+  // Use an implicit MultiMarkdown header. A leading YAML fence would make the
+  // vault resolve **Literal** as a YAML alias before the editor even opens.
+  const body = 'Base Header Level: 002\nFlag: true\nList: [a, b]\nTitle: **Literal**\n\nValue [%base headerlevel]';
   const note = await open(page, request, body, 'markdown_mmd');
   const metadata = page.locator('.page-metadata-dialog');
   await expect(metadata).toContainText('**Literal**');

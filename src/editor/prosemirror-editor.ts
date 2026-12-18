@@ -209,6 +209,7 @@ interface Options {
   onError: (error: unknown) => void;
   codec?: {
     parse(source: string): PMNode;
+    parseClipboard?(source: string): PMNode;
     serialize(doc: PMNode): string;
     format: BodyFormat;
   };
@@ -1370,6 +1371,7 @@ export class BlockEditor {
   }
 
   private parseInsertion(markdown: string, fromClipboard = false) {
+    if (fromClipboard && this.options.codec?.parseClipboard) return this.options.codec.parseClipboard(markdown);
     // Command templates include separators for Source mode. In Page mode the
     // block slice already supplies its boundaries. Preserve user-pasted whitespace.
     const source = fromClipboard || !markdown.trim() ? markdown : markdown.replace(/^[\r\n]+|[\r\n]+$/g, "");
